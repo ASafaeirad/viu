@@ -1,12 +1,13 @@
 use std::borrow::Cow;
 use std::fs;
 use std::path::{self, Path, PathBuf};
+use std::sync::Arc;
 
 use image::metadata::{Cicp, CicpTransferCharacteristics, Orientation};
 use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use libheif_rs::{ColorSpace, DecodingOptions, HeifContext, LibHeif, RgbChroma, StreamReader};
 use resvg::{tiny_skia, usvg};
-use rune::Pixels;
+use rune::{ImageCache, ImageLimits, Pixels};
 
 pub const EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jfif", "jpe", "png", "apng", "gif", "webp", "avif", "heif", "heic", "jxl",
@@ -97,6 +98,9 @@ pub fn decode(path: &Path) -> Result<Pixels, Box<dyn std::error::Error>> {
 
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     let format = reader.format();
+    if format == Some(ImageFormat::Gif) {
+        return decode_gif(path);
+    }
     if format == Some(ImageFormat::Avif) || matches!(ext.as_str(), "heic" | "heif") {
         return decode_heif(reader.into_inner());
     }
@@ -118,6 +122,20 @@ pub fn decode(path: &Path) -> Result<Pixels, Box<dyn std::error::Error>> {
         rgba.height(),
         rgba.into_raw(),
     ))
+}
+
+fn decode_gif(path: &Path) -> Result<Pixels, Box<dyn std::error::Error>> {
+    // Fit wide or tall GIFs within Rune's texture limit without raising the pixel budget.
+    let limits = ImageLimits::new()
+        .with_max_source_side(u16::MAX.into())
+        .with_stream_animations_over(64 * 1024 * 1024);
+
+    // Latest already waits off the UI thread and wakes the viewer. Keeping Rune's
+    // pixel handle lets the renderer schedule frames while the image is visible.
+    let cache = ImageCache::new(Arc::new(|| {}));
+    let gif = cache.file_scaled_with_limits(path, limits.max_side() as f32, 1.0, limits);
+    gif.wait().map_err(Clone::clone)?;
+    Ok(gif.pixels().clone())
 }
 
 fn decode_heif(file: std::io::BufReader<fs::File>) -> Result<Pixels, Box<dyn std::error::Error>> {

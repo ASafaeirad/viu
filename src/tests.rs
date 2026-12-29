@@ -56,18 +56,86 @@ fn svg_preserves_straight_alpha_and_bad_files_return_errors() {
     assert!(images::decode(&broken).is_err());
 }
 
-fn viewer(width: u32, height: u32) -> Runtime<Viewer> {
-    let gallery = Gallery::open(Path::new("tests/fixtures")).unwrap();
+fn write_gif(path: &Path, width: u16, frames: &[([u8; 4], u16)]) {
+    let mut gif = gif::Encoder::new(fs::File::create(path).unwrap(), width, 4, &[]).unwrap();
+    gif.set_repeat(gif::Repeat::Infinite).unwrap();
+    for &(color, delay_cs) in frames {
+        let mut pixels = color.repeat(usize::from(width) * 4);
+        let mut frame = gif::Frame::from_rgba(width, 4, &mut pixels);
+        frame.delay = delay_cs;
+        gif.write_frame(&frame).unwrap();
+    }
+}
+
+fn open_image(path: &Path) -> Runtime<Viewer> {
+    runtime(Gallery::open(path).unwrap(), images::decode(path).unwrap())
+}
+
+#[test]
+fn animated_gif_uses_frame_delays_and_stops_on_navigation() {
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("animation.GIF");
+    write_gif(&path, 8, &[(red, 8), (blue, 12)]);
+    write_gif(&dir.path().join("still.gif"), 8, &[(blue, 0)]);
+    let mut rt = open_image(&path);
+
+    for (elapsed, color, next) in [(0.0, red, 0.08), (0.09, blue, 0.20), (0.12, red, 0.28)] {
+        rt.frame(elapsed);
+        let frame = rt.capture_subtree_pixels("image").unwrap();
+        assert_eq!(frame.rgba(), color.repeat(8 * 4));
+        assert!((rt.wake_deadline().unwrap() - next).abs() < 1e-6);
+    }
+
+    press(&mut rt, Key::Right);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.wake_deadline(), None);
+}
+
+#[test]
+fn wide_gif_fits_the_texture_limit_and_still_animates() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.gif");
+    let limit = rune::ImageLimits::new().max_side();
+    write_gif(
+        &path,
+        (limit + 1) as u16,
+        &[([255, 0, 0, 255], 8), ([0, 0, 255, 255], 12)],
+    );
+    let pixels = images::decode(&path).unwrap();
+    assert_eq!(pixels.size(), (limit, 4));
+    let rt = runtime(Gallery::open(&path).unwrap(), pixels);
+    assert!(rt.wake_deadline().is_some());
+}
+
+#[test]
+fn single_frame_gif_stays_idle_and_broken_gif_returns_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("still.gif");
+    write_gif(&path, 8, &[([255, 0, 0, 255], 0)]);
+    let mut rt = open_image(&path);
+    assert_eq!(&bounds(&mut rt)[2..], &[8.0, 4.0]);
+    assert_eq!(rt.wake_deadline(), None);
+
+    fs::write(&path, b"GIF89a").unwrap();
+    assert!(images::decode(&path).is_err());
+}
+
+fn runtime(gallery: Gallery, pixels: Pixels) -> Runtime<Viewer> {
     let mut viewer = Viewer::new(gallery);
-    viewer.image = Some(Ok(Pixels::from_rgba(
-        width,
-        height,
-        vec![255; (width * height * 4) as usize],
-    )));
+    viewer.image = Some(Ok(pixels));
     let mut rt = Runtime::new(viewer, ui::view, (400.0, 240.0), Env::new(true, 1.0));
     rt.hooks.on_key_capture = Some(Viewer::on_key);
     rt.frame(0.0);
     rt
+}
+
+fn viewer(width: u32, height: u32) -> Runtime<Viewer> {
+    let gallery = Gallery::open(Path::new("tests/fixtures")).unwrap();
+    let pixels = Pixels::from_rgba(width, height, vec![255; (width * height * 4) as usize]);
+    runtime(gallery, pixels)
 }
 
 fn bounds(rt: &mut Runtime<Viewer>) -> [f32; 4] {
