@@ -16,12 +16,12 @@ fn gallery_starts_at_selected_file_and_wraps_in_natural_order() {
         fs::write(folder.join(name), "").unwrap();
     }
     let mut gallery = Gallery::open(&folder.join("Pic2.Jxl")).unwrap();
-    assert_eq!(gallery.position(), (2, 3));
-    gallery.step(1);
+    assert_eq!((gallery.index(), gallery.len()), (1, 3));
+    gallery.select(gallery.neighbor(1));
     assert_eq!(gallery.filename(), "pic10.PNG");
-    gallery.step(1);
+    gallery.select(gallery.neighbor(1));
     assert_eq!(gallery.filename(), "pic1.jpg");
-    gallery.step(-1);
+    gallery.select(gallery.neighbor(-1));
     assert_eq!(gallery.filename(), "pic10.PNG");
 }
 
@@ -84,13 +84,19 @@ fn animated_gif_uses_frame_delays_and_stops_on_navigation() {
     for (elapsed, color, next) in [(0.0, red, 0.08), (0.09, blue, 0.20), (0.12, red, 0.28)] {
         rt.frame(elapsed);
         let frame = rt.capture_subtree_pixels("image").unwrap();
-        assert_eq!(frame.rgba(), color.repeat(8 * 4));
+        assert!(frame.rgba().as_chunks::<4>().0.iter().all(|p| *p == color));
         assert!((rt.wake_deadline().unwrap() - next).abs() < 1e-6);
     }
 
+    // The animation plays on until the next image is ready to replace it.
     press(&mut rt, Key::Right);
-    rt.settle_all();
-    rt.frame(0.0);
+    assert_eq!(rt.state.gallery.filename(), "still.gif");
+    show(
+        &mut rt,
+        images::decode(&dir.path().join("still.gif")).unwrap(),
+    );
+    // Let the controls hide, so their countdown is not what keeps the window awake.
+    idle(&mut rt);
     assert_eq!(rt.wake_deadline(), None);
 }
 
@@ -116,7 +122,7 @@ fn single_frame_gif_stays_idle_and_broken_gif_returns_an_error() {
     let path = dir.path().join("still.gif");
     write_gif(&path, 8, &[([255, 0, 0, 255], 0)]);
     let mut rt = open_image(&path);
-    assert_eq!(&bounds(&mut rt)[2..], &[8.0, 4.0]);
+    assert_eq!(&bounds(&mut rt)[2..], &[400.0, 200.0]);
     assert_eq!(rt.wake_deadline(), None);
 
     fs::write(&path, b"GIF89a").unwrap();
@@ -124,12 +130,37 @@ fn single_frame_gif_stays_idle_and_broken_gif_returns_an_error() {
 }
 
 fn runtime(gallery: Gallery, pixels: Pixels) -> Runtime<Viewer> {
+    sized_runtime(gallery, pixels, (400.0, 240.0))
+}
+
+fn sized_runtime(gallery: Gallery, pixels: Pixels, size: (f32, f32)) -> Runtime<Viewer> {
     let mut viewer = Viewer::new(gallery);
-    viewer.image = Some(Ok(pixels));
-    let mut rt = Runtime::new(viewer, ui::view, (400.0, 240.0), Env::new(true, 1.0));
+    viewer
+        .thumbs
+        .insert(viewer.gallery.index(), images::thumbnail(&pixels));
+    viewer.shown = Some(Shown {
+        index: viewer.gallery.index(),
+        image: Ok(pixels),
+    });
+    let mut rt = Runtime::new(viewer, ui::view, size, Env::new(true, 1.0));
     rt.hooks.on_key_capture = Some(Viewer::on_key);
+    rt.poll = Some(Viewer::poll);
     rt.frame(0.0);
     rt
+}
+
+/// Lands a finished decode, as the loader does.
+fn show(rt: &mut Runtime<Viewer>, pixels: Pixels) {
+    let thumb = images::thumbnail(&pixels);
+    rt.update(|viewer, tx| viewer.receive(Ok((pixels, thumb)), tx));
+    rt.frame(0.0);
+}
+
+/// Leaves the window alone until the controls hide.
+fn idle(rt: &mut Runtime<Viewer>) {
+    rt.frame(HIDE_AFTER + 0.1);
+    rt.settle_all();
+    rt.frame(0.0);
 }
 
 fn viewer(width: u32, height: u32) -> Runtime<Viewer> {
@@ -158,18 +189,18 @@ fn keyboard_shortcuts_work_with_toolbar_focus() {
     rt.focus_by_role("button", "Next image");
     let original = bounds(&mut rt);
     press(&mut rt, Key::Text("+".into()));
-    assert_eq!(bounds(&mut rt)[2], original[2] * STEP);
+    assert_eq!(bounds(&mut rt)[2], original[2] * 1.25);
     press(&mut rt, Key::Text("-".into()));
     assert_eq!(bounds(&mut rt), original);
 
-    for (key, position) in [
-        (Key::Right, 2),
-        (Key::Down, 3),
-        (Key::Left, 2),
-        (Key::Up, 1),
+    for (key, index) in [
+        (Key::Right, 1),
+        (Key::Down, 2),
+        (Key::Left, 1),
+        (Key::Up, 0),
     ] {
         press(&mut rt, key);
-        assert_eq!(rt.state.gallery.position().0, position);
+        assert_eq!(rt.state.gallery.index(), index);
     }
 
     press(&mut rt, Key::Escape);
@@ -180,29 +211,161 @@ fn keyboard_shortcuts_work_with_toolbar_focus() {
 fn buttons_and_keys_control_the_same_image() {
     let mut rt = viewer(80, 60);
     let original = bounds(&mut rt);
-    assert_eq!(&original[2..], &[80.0, 60.0]);
     rt.click_by_role("button", "Zoom in");
-    assert_eq!(&bounds(&mut rt)[2..], &[100.0, 75.0]);
+    assert_eq!(bounds(&mut rt)[2], original[2] * 1.25);
     press(&mut rt, Key::Text("-".into()));
     assert_eq!(bounds(&mut rt), original);
+    press(&mut rt, Key::Text("+".into()));
+    rt.click_by_role("button", "Fit image to window");
+    assert_eq!(bounds(&mut rt), original);
     rt.click_by_role("button", "Next image");
-    assert_eq!(rt.state.gallery.position(), (2, 4));
+    assert_eq!(rt.state.gallery.index(), 1);
     press(&mut rt, Key::Left);
-    assert_eq!(rt.state.gallery.position(), (1, 4));
+    assert_eq!(rt.state.gallery.index(), 0);
 }
 
 #[test]
-fn large_image_fits_above_controls_and_wheel_zoom_resets() {
+fn image_fills_the_window_and_wheel_zoom_resets() {
     let mut rt = viewer(800, 400);
     let fit = bounds(&mut rt);
-    let controls = rt.presented("controls").unwrap().0;
-    assert!(fit[1] + fit[3] < controls[1]);
-    assert_eq!(fit[2], 2.0 * fit[3]);
-    assert_eq!(fit[0] + fit[2] / 2.0, 200.0);
+    assert_eq!(fit, [0.0, 20.0, 400.0, 200.0]);
 
     rt.wheel_event(rune::WheelEvent::new(0.0, 60.0).at(200.0, 70.0));
     rt.frame(0.0);
     assert!(bounds(&mut rt)[2] > fit[2]);
     press(&mut rt, Key::Text("0".into()));
     assert_eq!(bounds(&mut rt), fit);
+    for _ in 0..20 {
+        press(&mut rt, Key::Text("+".into()));
+    }
+    assert_eq!(bounds(&mut rt)[2], fit[2] * 4.0);
+}
+
+#[test]
+fn controls_hide_when_idle_and_return_on_input() {
+    let mut rt = viewer(80, 60);
+    let opacity = |rt: &mut Runtime<Viewer>| {
+        bounds(rt);
+        rt.presented("controls").unwrap().1
+    };
+    press(&mut rt, Key::Text("+".into()));
+    assert_eq!(opacity(&mut rt), 1.0);
+    idle(&mut rt);
+    assert_eq!(opacity(&mut rt), 0.0);
+    press(&mut rt, Key::Text("-".into()));
+    assert_eq!(opacity(&mut rt), 1.0);
+
+    // Keyboard focus in the bar keeps it up.
+    rt.focus_by_role("button", "Zoom in");
+    rt.frame(0.0);
+    idle(&mut rt);
+    assert_eq!(opacity(&mut rt), 1.0);
+}
+
+#[test]
+fn filmstrip_selects_images() {
+    let gallery = Gallery::open(Path::new("tests/fixtures")).unwrap();
+    let pixels = Pixels::from_rgba(1, 1, vec![255; 4]);
+    let mut rt = sized_runtime(gallery, pixels, (1280.0, 800.0));
+    rt.click_by_role("button", "Image 3, swatch.jxl");
+    assert_eq!(rt.state.gallery.filename(), "swatch.jxl");
+}
+
+#[test]
+fn thumbnails_keep_their_shape_and_stay_small() {
+    let image = |w: u32, h: u32| Pixels::from_rgba(w, h, vec![255; (w * h * 4) as usize]);
+    let size = |w, h| images::thumbnail(&image(w, h)).unwrap().size();
+    assert_eq!(size(1760, 880), (176, 88));
+    assert_eq!(size(5120, 100), (512, 10));
+    assert_eq!(size(20, 10), (20, 10));
+}
+
+#[test]
+fn pointer_wakes_controls_and_double_click_zooms_for_panning() {
+    let mut rt = viewer(800, 400);
+    rt.pointer_move(100.0, 100.0);
+    rt.frame(0.0);
+    idle(&mut rt);
+    assert!(!rt.state.controls.visible);
+    assert_eq!(rt.cursor(), rune::Cursor::Hidden);
+    rt.pointer_move(110.0, 100.0);
+    rt.frame(0.0);
+    assert!(rt.state.controls.visible);
+
+    let fit = bounds(&mut rt);
+    for _ in 0..2 {
+        rt.pointer_down(200.0, 60.0);
+        rt.pointer_up(200.0, 60.0);
+    }
+    rt.frame(0.0);
+    let zoomed = bounds(&mut rt);
+    assert_eq!(zoomed[2], fit[2] * 2.0);
+    assert_eq!(rt.cursor(), rune::Cursor::Grab);
+
+    rt.pointer_down(200.0, 60.0);
+    rt.pointer_move(230.0, 60.0);
+    rt.frame(0.0);
+    assert_eq!(bounds(&mut rt)[0], zoomed[0] + 30.0);
+    // Panning stops at the image's edge.
+    rt.pointer_move(2000.0, 60.0);
+    rt.pointer_up(2000.0, 60.0);
+    rt.frame(0.0);
+    assert_eq!(bounds(&mut rt)[0], 0.0);
+}
+
+#[test]
+fn filmstrip_centers_the_current_image() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..200 {
+        write_gif(&dir.path().join(format!("{i}.gif")), 4, &[([255; 4], 0)]);
+    }
+    let gallery = Gallery::open(&dir.path().join("100.gif")).unwrap();
+    let pixels = Pixels::from_rgba(1, 1, vec![255; 4]);
+    let mut rt = sized_runtime(gallery, pixels, (1280.0, 800.0));
+    let off_center = |rt: &mut Runtime<Viewer>, key: &str| {
+        rt.settle_all();
+        rt.frame(0.0);
+        let strip = rt.presented("strip").unwrap().0;
+        let thumb = rt.presented(key).unwrap().0;
+        (thumb[0] + thumb[2] / 2.0 - strip[0] - strip[2] / 2.0).abs()
+    };
+    assert!(off_center(&mut rt, "thumb-100") < 1.0);
+    let before = rt.presented("thumb-101").unwrap().0[0];
+    press(&mut rt, Key::Right);
+    rt.frame(0.1);
+    let sliding = rt.presented("thumb-101").unwrap().0[0];
+    assert!(off_center(&mut rt, "thumb-101") < 1.0);
+    let after = rt.presented("thumb-101").unwrap().0[0];
+    assert!(before > sliding && sliding > after);
+}
+
+#[test]
+fn resizing_keeps_the_image_and_filmstrip_in_place() {
+    let gallery = Gallery::open(&Path::new("tests/fixtures").join("swatch.webp")).unwrap();
+    let pixels = Pixels::from_rgba(8, 4, vec![255; 8 * 4 * 4]);
+    let mut rt = sized_runtime(gallery, pixels, (1280.0, 800.0));
+    rt.step_viewport((560.0, 500.0), 1.0);
+    rt.frame(0.0);
+    // Everything lands at once instead of trailing the window's edge.
+    let resized = ["image", "controls", "thumb-3"].map(|key| rt.presented(key).unwrap().0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let settled = ["image", "controls", "thumb-3"].map(|key| rt.presented(key).unwrap().0);
+    assert_eq!(resized, settled);
+}
+
+#[test]
+fn only_solid_images_get_a_blurred_backdrop() {
+    let backdrop = |alpha: u8| {
+        let mut rgba = [200, 100, 50, 255].repeat(400 * 300);
+        // A transparent strip along the top.
+        for pixel in rgba.as_chunks_mut::<4>().0[..400 * 20].iter_mut() {
+            pixel[3] = alpha;
+        }
+        let gallery = Gallery::open(Path::new("tests/fixtures")).unwrap();
+        let rt = runtime(gallery, Pixels::from_rgba(400, 300, rgba));
+        rt.presented("backdrop-0").is_some()
+    };
+    assert!(backdrop(255));
+    assert!(!backdrop(0));
 }

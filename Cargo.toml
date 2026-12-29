@@ -16,7 +16,7 @@ pollster = "0.4"
 resvg = "0.51"
 rune = { git = "https://github.com/anomalyco/rune", rev = "dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95", default-features = false, features = [
     "accessibility", "animated", "cpu-boot", "native-file-dialog", "embedded-sans", "gif", "icons",
-    "wayland-csd-frame", "x11",
+    "layer-effects", "wayland-csd-frame", "x11",
 ] }
 
 [dev-dependencies]
