@@ -27,7 +27,7 @@ fn gallery_starts_at_selected_file_and_wraps_in_natural_order() {
 
 #[test]
 fn modern_formats_preserve_brightness_and_row_alignment() {
-    jxl_oxide::integration::register_image_decoding_hook();
+    viu_core::register_image_decoding_hook();
     // Solid #de7b47 swatches. AVIF and HEIC use 12-bit samples and padded rows.
     for ext in ["avif", "heic", "jxl", "webp"] {
         let path = Path::new("tests/fixtures").join(format!("swatch.{ext}"));
@@ -311,6 +311,89 @@ fn filmstrip_selects_images() {
     let mut rt = sized_runtime(gallery, pixels, (1280.0, 800.0));
     rt.click_by_role("button", "Image 3, swatch.jxl");
     assert_eq!(rt.state.gallery.filename(), "swatch.jxl");
+}
+
+#[test]
+fn prepared_navigation_reuses_the_photo_thumbnail_and_blur_in_either_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..3 {
+        image::RgbaImage::from_pixel(100, 40, image::Rgba([i * 50, 20, 30, 255]))
+            .save(dir.path().join(format!("{i}.png")))
+            .unwrap();
+    }
+    let gallery = Gallery::open(dir.path()).unwrap();
+    let mut thumbs = Thumbs::default();
+    let (wake, ready) = std::sync::mpsc::channel();
+    thumbs.start(std::sync::Arc::new(move || wake.send(()).unwrap()));
+    let buffer = |pixels: &Pixels| pixels.with_rgba(|_, _, bytes| bytes.as_ptr()).unwrap();
+    for (direction, index) in [(1, 1), (-1, 2)] {
+        thumbs.prepare(&gallery, direction);
+        ready
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(thumbs.take());
+        let item = thumbs.take_prepared().unwrap();
+        assert!(thumbs.take_prepared().is_none());
+        let photo = item.value.image.pixels.clone();
+        let blur = item.value.backdrop.clone().unwrap();
+        let loaded = Loaded::load(gallery.path(index), Some(item)).unwrap();
+        assert_eq!(buffer(&photo), buffer(&loaded.image.pixels));
+        assert_eq!(buffer(&blur), buffer(loaded.backdrop.as_ref().unwrap()));
+        assert_eq!(
+            buffer(thumbs.get(gallery.id(index)).unwrap()),
+            buffer(loaded.thumb.as_ref().unwrap())
+        );
+    }
+}
+
+#[test]
+fn selection_rechecks_the_file_before_showing_a_prepared_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.png");
+    let replacement = dir.path().join("new.png");
+    let fixture = |red| image::RgbaImage::from_pixel(10, 10, image::Rgba([red, 20, 30, 255]));
+    let prepare = || {
+        Prepared::new(path.clone(), |data| {
+            Loaded::new(images::Image::from_raster(data))
+        })
+        .unwrap()
+    };
+    fixture(50).save(&path).unwrap();
+    let old = prepare();
+    fixture(200).save(&replacement).unwrap();
+    fs::rename(replacement, &path).unwrap();
+    let loaded = Loaded::load(&path, Some(old)).unwrap();
+    assert_eq!(loaded.image.pixels.rgba()[0], 200);
+    let old = prepare();
+    fs::remove_file(&path).unwrap();
+    assert!(Loaded::load(&path, Some(old)).is_err());
+}
+
+#[test]
+fn reduced_upload_covers_both_physical_axes_and_preserves_transparency() {
+    let mut data = image::RgbaImage::from_pixel(1200, 100, image::Rgba([10, 20, 30, 255]));
+    let photo = images::Image::from_raster(data.clone());
+    assert_eq!(photo.dimensions(), (1200., 100.));
+    assert_eq!(photo.pixels_at(600., 50.).size(), (600, 50));
+    assert_eq!(photo.pixels_at(601., 50.).size(), (1200, 100));
+    assert_eq!(photo.pixels_at(600., 51.).size(), (1200, 100));
+    data.put_pixel(1, 1, image::Rgba([1, 2, 3, 0]));
+    let photo = images::Image::from_raster(data);
+    assert_eq!(photo.pixels_at(600., 50.).size(), (1200, 100));
+}
+
+#[test]
+fn rgb_filmstrip_matches_the_full_decode_thumbnail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.jpg");
+    image::RgbImage::from_fn(329, 171, |x, y| image::Rgb([x as u8, y as u8, 70]))
+        .save(&path)
+        .unwrap();
+    let thumb = images::filmstrip(&path).unwrap();
+    let image = images::decode(&path).unwrap();
+    let expected = images::thumbnail(&image.pixels).unwrap();
+    assert_eq!(thumb.size(), expected.size());
+    assert!(thumb.rgba() == expected.rgba());
 }
 
 #[test]
