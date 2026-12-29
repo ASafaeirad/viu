@@ -1,7 +1,7 @@
 use rune::tok::TextStyle;
 use rune::{
-    BackdropBlur, Color, Cursor, Curve, Cx, Easing, El, Icon, Phase, Pixels, Shadow, SurfaceFit,
-    Transition, Tx, col, el, icon, row, text,
+    BackdropBlur, Color, Cursor, Curve, Cx, Easing, Edge, El, Icon, Phase, Pixels, Shadow, Spring,
+    SurfaceFit, Transition, Tx, col, el, icon, row, text,
 };
 
 use crate::{Shown, Viewer, ZoomMode, images};
@@ -608,13 +608,16 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
     }
 
     if let Some(dialog) = &viewer.deletion {
-        return root.child(stage).child(veil()).child(
+        return root.child(stage).child(veil()).child(dialog_motion(
             row()
                 .key("delete-slot")
                 .pin(Some(INSET), None, Some(INSET), Some(INSET))
                 .center()
                 .child(delete_dialog(viewer, dialog, window.0)),
-        );
+            Transition::move_edge(Edge::Bottom)
+                .combined(Transition::offset(0.0, INSET))
+                .combined(Transition::opacity()),
+        ));
     }
     if !viewer.controls.visible {
         cursor = Cursor::Hidden;
@@ -660,8 +663,8 @@ fn dialog_button(
 
 fn dialog_motion(layer: El, transition: Transition) -> El {
     layer.transition(transition).transition_motion(
-        Curve::tween(0.18, Easing::EASE_OUT),
-        Curve::tween(0.1, Easing::EASE_OUT),
+        Curve::Spring(Spring::new(0.34, 0.18)),
+        Curve::tween(0.18, Easing::cubic(0.33, 0.0, 0.67, 0.33)),
     )
 }
 
@@ -741,17 +744,14 @@ fn delete_dialog(viewer: &Viewer, dialog: &crate::DeleteDialog, window: f32) -> 
             .child(summary.w_full())
             .child(row().w_full().child(rune::spacer()).child(actions))
     };
-    dialog_motion(
-        glass(panel, 0.82, 0.6)
-            .key("delete-dialog")
-            .role("alertdialog")
-            .label(format!("{verb} {name}{end} {note}"))
-            .modal_tx(true, Viewer::dismiss_delete)
-            .w(width)
-            .pl(BAR_START)
-            .pr(10.0)
-            .pt(10.0)
-            .pb(10.0),
-        Transition::scale(0.985).combined(Transition::offset(0.0, 6.0)),
-    )
+    glass(panel, 0.82, 0.6)
+        .key("delete-dialog")
+        .role("alertdialog")
+        .label(format!("{verb} {name}{end} {note}"))
+        .modal_tx(true, Viewer::dismiss_delete)
+        .w(width)
+        .pl(BAR_START)
+        .pr(10.0)
+        .pt(10.0)
+        .pb(10.0)
 }
