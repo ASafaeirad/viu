@@ -128,10 +128,19 @@ impl Gallery {
     }
 }
 
-/// Whether every pixel is solid.
-pub fn opaque(pixels: &Pixels) -> bool {
-    let solid = |_, _, rgba: &[u8]| rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
-    pixels.with_rgba(solid).unwrap_or(false)
+/// Bake the blur into the thumbnail copy so CPU startup and GPU frames look alike.
+pub fn blurred_backdrop(thumb: &Pixels, size: (f32, f32)) -> Option<Pixels> {
+    thumb.with_rgba(|w, h, rgba| {
+        // A blurred copy would show through transparent images.
+        if rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255) {
+            return None;
+        }
+        // Convert the former 46 px blur to thumbnail pixels at the initial Fill scale.
+        let scale = (size.0 / w as f32).max(size.1 / h as f32);
+        let source = ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, rgba.to_vec())?;
+        let blurred = imageops::fast_blur(&source, (46.0 / scale).max(1.0));
+        Some(Pixels::from_rgba(w, h, blurred.into_raw()))
+    })?
 }
 
 /// A small copy that covers a filmstrip cell at 2x, for the strip and the blurred backdrop.

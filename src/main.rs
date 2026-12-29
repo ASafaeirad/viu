@@ -17,12 +17,39 @@ use thumbs::Thumbs;
 const HIDE_CONTROLS: WakeKey = WakeKey::new(1);
 const HIDE_AFTER: f64 = 2.0;
 
-/// A decoded image and its thumbnail.
-type Decoded = Result<(images::Image, Option<Pixels>), String>;
+const INITIAL_SIZE: (f32, f32) = (1040.0, 740.0);
+const BACKDROP_INSET: f32 = 90.0;
+
+struct Loaded {
+    image: images::Image,
+    thumb: Option<Pixels>,
+    backdrop: Option<Pixels>,
+}
+
+impl Loaded {
+    fn new(image: images::Image) -> Self {
+        let thumb = images::thumbnail(&image.pixels);
+        let backdrop = thumb.as_ref().and_then(|thumb| {
+            let size = (
+                INITIAL_SIZE.0 + 2.0 * BACKDROP_INSET,
+                INITIAL_SIZE.1 + 2.0 * BACKDROP_INSET,
+            );
+            images::blurred_backdrop(thumb, size)
+        });
+        Self {
+            image,
+            thumb,
+            backdrop,
+        }
+    }
+}
+
+type Decoded = Result<Loaded, String>;
 
 struct Shown {
     index: usize,
     image: Result<images::Image, String>,
+    backdrop: Option<Pixels>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -135,23 +162,33 @@ impl Viewer {
         self.loader
             .request(self.gallery.current().to_owned(), |path| {
                 let image = images::decode(&path).map_err(|error| error.to_string())?;
-                let thumb = images::thumbnail(&image.pixels);
-                Ok((image, thumb))
+                Ok(Loaded::new(image))
             });
     }
 
     fn receive(&mut self, decoded: Decoded, tx: &mut Tx) {
         let index = self.gallery.index();
         self.svg_render.cancel();
-        let image = decoded.map(|(image, thumb)| {
-            self.thumbs.insert(self.gallery.id(index), thumb);
-            image
-        });
+        let (image, backdrop) = match decoded {
+            Ok(loaded) => {
+                self.thumbs.insert(self.gallery.id(index), loaded.thumb);
+                (Ok(loaded.image), loaded.backdrop)
+            }
+            Err(error) => (Err(error), None),
+        };
         if let Err(error) = &image {
             eprintln!("viu: {}: {error}", self.gallery.current().display());
         }
         self.zoom = ui::Zoom::default();
-        if self.shown.replace(Shown { index, image }).is_some() {
+        if self
+            .shown
+            .replace(Shown {
+                index,
+                image,
+                backdrop,
+            })
+            .is_some()
+        {
             tx.animated();
         } else {
             self.wake(tx);
@@ -328,7 +365,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             viewer.load();
         }),
         poll: Some(Viewer::poll),
-        ..AppSpec::without_init(viewer.title(), (1040.0, 740.0), ui::view)
+        ..AppSpec::without_init(viewer.title(), INITIAL_SIZE, ui::view)
     }
     .with_state(viewer)
     .on_key_capture(Viewer::on_key)
