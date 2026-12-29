@@ -4,7 +4,10 @@ use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
 
 use image::metadata::{Cicp, CicpTransferCharacteristics, Orientation};
-use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{
+    ColorType, DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba,
+    imageops,
+};
 use libheif_rs::{ColorSpace, DecodingOptions, HeifContext, LibHeif, RgbChroma, StreamReader};
 use resvg::{tiny_skia, usvg};
 use rune::{ImageCache, ImageLimits, Pixels};
@@ -76,17 +79,65 @@ impl Gallery {
         &self.files[self.index]
     }
 
+    pub fn path(&self, index: usize) -> &Path {
+        &self.files[index]
+    }
+
     pub fn filename(&self) -> Cow<'_, str> {
         filename(self.current())
     }
 
-    pub fn position(&self) -> (usize, usize) {
-        (self.index + 1, self.files.len())
+    pub fn name(&self, index: usize) -> Cow<'_, str> {
+        filename(self.path(index))
     }
 
-    pub fn step(&mut self, direction: isize) {
-        self.index =
-            (self.index as isize + direction).rem_euclid(self.files.len() as isize) as usize;
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.index = index.min(self.files.len() - 1);
+    }
+
+    /// The index `direction` images away, wrapping at both ends.
+    pub fn neighbor(&self, direction: isize) -> usize {
+        (self.index as isize + direction).rem_euclid(self.files.len() as isize) as usize
+    }
+}
+
+/// Whether every pixel is solid.
+pub fn opaque(pixels: &Pixels) -> bool {
+    let solid = |_, _, rgba: &[u8]| rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    pixels.with_rgba(solid).unwrap_or(false)
+}
+
+/// A small copy that covers a filmstrip cell at 2x, for the strip and the blurred backdrop.
+pub fn thumbnail(pixels: &Pixels) -> Option<Pixels> {
+    const COVER: f32 = 88.0;
+    const LONGEST: f32 = 512.0;
+    let shrink = |width: u32, height: u32, rgba: &[u8]| {
+        let source = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, rgba)?;
+        let (w, h) = (width as f32, height as f32);
+        let scale = (COVER / w.min(h)).min(LONGEST / w.max(h)).min(1.0);
+        let side = |length: f32| ((length * scale).round() as u32).max(1);
+        let small = imageops::thumbnail(&source, side(w), side(h));
+        Some(Pixels::from_rgba(
+            small.width(),
+            small.height(),
+            small.into_raw(),
+        ))
+    };
+    // Raw frames can be read in place. GIF frames need a converted copy.
+    match pixels.with_rgba(shrink) {
+        Some(small) => small,
+        None => {
+            let (width, height, rgba) = pixels.to_rgba()?;
+            shrink(width, height, &rgba)
+        }
     }
 }
 

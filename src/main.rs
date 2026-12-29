@@ -3,21 +3,46 @@
 mod images;
 #[cfg(test)]
 mod tests;
+mod thumbs;
 mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use images::Gallery;
-use rune::{AppSpec, FileDialogOptions, FileDialogs, Key, KeyEvent, Latest, Pixels, Tx};
+use rune::{AppSpec, FileDialogOptions, FileDialogs, Key, KeyEvent, Latest, Pixels, Tx, WakeKey};
+use thumbs::Thumbs;
 
-const STEP: f32 = 1.25;
+const HIDE_CONTROLS: WakeKey = WakeKey::new(1);
+const HIDE_AFTER: f64 = 2.0;
+
+/// A decoded image and its thumbnail.
+type Decoded = Result<(Pixels, Option<Pixels>), String>;
+
+struct Shown {
+    index: usize,
+    image: Result<Pixels, String>,
+}
 
 struct Viewer {
     gallery: Gallery,
-    loader: Latest<Result<Pixels, String>>,
-    image: Option<Result<Pixels, String>>,
+    loader: Latest<Decoded>,
+    /// The image on screen. It stays until the selected one has decoded.
+    shown: Option<Shown>,
+    thumbs: Thumbs,
     zoom: ui::Zoom,
+    controls: Controls,
+    /// The thumbnail under the pointer, whose name replaces the current one.
+    peek: Option<usize>,
+    /// How far the filmstrip is scrolled from centering the selected image.
+    strip_scroll: f32,
+}
+
+struct Controls {
+    visible: bool,
+    hovered: bool,
+    focused: bool,
+    hide_at: Option<f64>,
 }
 
 impl Viewer {
@@ -25,8 +50,17 @@ impl Viewer {
         Self {
             gallery,
             loader: Latest::default(),
-            image: None,
+            shown: None,
+            thumbs: Thumbs::default(),
             zoom: ui::Zoom::default(),
+            controls: Controls {
+                visible: true,
+                hovered: false,
+                focused: false,
+                hide_at: None,
+            },
+            peek: None,
+            strip_scroll: 0.0,
         }
     }
 
@@ -35,39 +69,99 @@ impl Viewer {
     }
 
     fn load(&mut self) {
-        self.zoom = ui::Zoom::default();
-        self.image = None;
         self.loader
             .request(self.gallery.current().to_owned(), |path| {
-                images::decode(&path).map_err(|error| error.to_string())
+                let pixels = images::decode(&path).map_err(|error| error.to_string())?;
+                let thumb = images::thumbnail(&pixels);
+                Ok((pixels, thumb))
             });
     }
 
-    fn navigate(&mut self, step: isize, tx: &mut Tx) {
-        if self.gallery.position().1 > 1 {
-            self.gallery.step(step);
+    fn receive(&mut self, decoded: Decoded, tx: &mut Tx) {
+        let index = self.gallery.index();
+        let image = decoded.map(|(pixels, thumb)| {
+            self.thumbs.insert(index, thumb);
+            pixels
+        });
+        if let Err(error) = &image {
+            eprintln!("viu: {}: {error}", self.gallery.current().display());
+        }
+        self.zoom = ui::Zoom::default();
+        if self.shown.replace(Shown { index, image }).is_some() {
+            tx.animated();
+        } else {
+            self.wake(tx);
+        }
+    }
+
+    fn select(&mut self, index: usize, tx: &mut Tx) {
+        self.peek = None;
+        self.strip_scroll = 0.0;
+        if index != self.gallery.index() {
+            self.gallery.select(index);
             tx.set_title(self.title());
             self.load();
         }
     }
 
-    fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        match &event.key {
-            Key::Left | Key::Up => self.navigate(-1, tx),
-            Key::Right | Key::Down => self.navigate(1, tx),
-            Key::Escape => tx.quit(),
-            Key::Command(c) => return self.shortcut(*c, tx),
-            Key::Text(s) => return s.parse().is_ok_and(|c| self.shortcut(c, tx)),
-            _ => return false,
+    fn navigate(&mut self, step: isize, tx: &mut Tx) {
+        self.select(self.gallery.neighbor(step), tx);
+    }
+
+    /// Shows the controls and pointer, and restarts the countdown that hides them.
+    fn wake(&mut self, tx: &mut Tx) {
+        self.controls.visible = true;
+        let hide_at = tx.clock() + HIDE_AFTER;
+        self.controls.hide_at = Some(hide_at);
+        tx.wake_at_key(HIDE_CONTROLS, hide_at);
+    }
+
+    fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let mut changed = self.thumbs.take();
+        if let Some(decoded) = self.loader.take() {
+            self.receive(decoded, tx);
+            changed = true;
         }
-        true
+        if self.controls.hide_at.is_some_and(|at| clock >= at) {
+            self.controls.hide_at = None;
+            if !self.controls.hovered && !self.controls.focused {
+                self.controls.visible = false;
+                tx.animated();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let handled = match &event.key {
+            Key::Left | Key::Up => {
+                self.navigate(-1, tx);
+                true
+            }
+            Key::Right | Key::Down => {
+                self.navigate(1, tx);
+                true
+            }
+            Key::Escape => {
+                tx.quit();
+                true
+            }
+            Key::Command(c) => self.shortcut(*c, tx),
+            Key::Text(s) => s.parse().is_ok_and(|c| self.shortcut(c, tx)),
+            _ => false,
+        };
+        if handled {
+            self.wake(tx);
+        }
+        handled
     }
 
     fn shortcut(&mut self, key: char, tx: &mut Tx) -> bool {
         match key {
             'q' | 'Q' => tx.quit(),
-            '+' | '=' => self.zoom.by(STEP),
-            '-' => self.zoom.by(1.0 / STEP),
+            '+' | '=' => self.zoom.step_in(),
+            '-' => self.zoom.step_out(),
             '0' => self.zoom = ui::Zoom::default(),
             _ => return false,
         }
@@ -96,19 +190,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     AppSpec {
         min_size: Some((400.0, 240.0)),
         setup: Some(|viewer: &mut Viewer, waker| {
-            viewer.loader.set_waker(waker);
+            viewer.loader.set_waker(waker.clone());
+            viewer.thumbs.start(waker);
             viewer.load();
         }),
-        poll: Some(|viewer, _, _| {
-            let Some(image) = viewer.loader.take() else {
-                return false;
-            };
-            if let Err(error) = &image {
-                eprintln!("viu: {}: {error}", viewer.gallery.current().display());
-            }
-            viewer.image = Some(image);
-            true
-        }),
+        poll: Some(Viewer::poll),
         ..AppSpec::without_init(viewer.title(), (1040.0, 740.0), ui::view)
     }
     .with_state(viewer)
