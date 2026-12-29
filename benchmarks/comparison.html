@@ -1,0 +1,707 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Viu benchmarks · Rune vs GPUI CE before and after optimization</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: var(--foreground, light-dark(#192433, #e8edf5));
+  --quiet: var(--muted-foreground, light-dark(#596679, #a4afc2));
+  --line: var(--border, light-dark(#dce2e9, #353b45));
+  --paper: var(--background, Canvas);
+  --soft: var(--muted, light-dark(#f0f3f7, #222832));
+  --rune: var(--chart-1, light-dark(#355bdd, #799fff));
+  --gpui: var(--chart-2, light-dark(#058774, #36c7ac));
+  --good: var(--success, light-dark(#067352, #62d9aa));
+  --cost: var(--warning, light-dark(#995009, #f8bc74));
+  --round: var(--radius, 8px);
+  --sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+  --mono: var(--font-mono, "SFMono-Regular", Consolas, "Liberation Mono", monospace);
+}
+* { box-sizing: border-box }
+body { margin: 0; color: var(--ink); font: 14px/1.5 var(--sans); font-variant-numeric: tabular-nums }
+main { max-width: 1030px; margin: 0 auto; padding-block: 10px 24px }
+body.standalone main { width: min(94%, 1030px); padding-block: clamp(18px, 4vw, 52px) }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(28px, 5vw, 40px); font-weight: 680; letter-spacing: -.046em; line-height: 1.15 }
+h2 { font-size: 19px; line-height: 1.3; font-weight: 650; letter-spacing: -.027em }
+code, .number, .change { font-family: var(--mono); font-variant-numeric: tabular-nums }
+code { font-size: .94em }
+.spread, .brand, .legend, .legend span, .source, .group, .chip { display: flex; align-items: center }
+.spread { justify-content: space-between; gap: 12px; flex-wrap: wrap }
+.brand { gap: 9px; font-size: 14px; font-weight: 650 }
+.brand svg { width: 26px; height: 26px }
+.brand span { color: var(--quiet); font-weight: 450 }
+.source { gap: 9px; font-size: 12px; color: var(--quiet); flex-wrap: wrap }
+.source code { color: var(--ink) }
+.title { margin: 19px 0 12px; align-items: center }
+.tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); margin-bottom: 14px }
+.tabs button { font-size: 14px; padding: 8px 0; border-radius: 0; border-bottom: 2px solid transparent }
+.tabs button[aria-selected=true] { color: var(--ink); font-weight: 650; border-color: currentColor }
+[role=tabpanel]:focus-visible { outline: 2px solid var(--rune); outline-offset: 4px }
+.match { display: grid; grid-template-columns: minmax(150px, 1.65fr) minmax(75px, 2.2fr) 76px 76px 162px;
+         align-items: center; gap: 12px; margin: 0; font-size: 13px; padding-block: 9px;
+         border-bottom: 1px solid var(--line); break-inside: avoid }
+.match-header { margin-top: 16px; font-weight: 600 }
+.match-header .chip { justify-content: flex-end }
+.match-header > :last-child, .match .number { text-align: right }
+.match .number { font-size: 12px; white-space: nowrap }
+.match-body { margin: 0 }
+.match-body h3 { margin-top: 15px }
+.match-body .match:hover { background: color-mix(in srgb, var(--soft) 65%, transparent) }
+.match-bars { display: grid; gap: 4px; background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 25%) }
+.match-bars .measure-bar { height: 8px }
+.gap { display: flex; justify-content: flex-end; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px }
+.gap .chip { gap: 4px; font-weight: 550 }
+.gap .chip::before { width: 7px; height: 7px }
+.gap span:last-child { color: var(--quiet) }
+.match .number .chip { display: none }
+.plot.optimized-only .plot-row { grid-template-columns: 90px minmax(0,1fr) 74px 74px }
+.plot.optimized-only .phase { display: none }
+@media (min-width: 860px) {
+  .match { grid-template-columns: minmax(175px, 1.6fr) minmax(140px, 3fr) 90px 90px 190px; font-size: 14px }
+  .match .number, .gap { font-size: 14px }
+}
+@media (max-width: 670px) {
+  .match-header { display: none }
+  .match-body .match { grid-template-columns: 1fr 1fr; gap: 5px 8px; padding-block: 11px }
+  .match figcaption { font-weight: 600 }
+  .match .number { display: flex; align-items: center; gap: 7px; grid-column: 1; justify-content: space-between;
+                   font-size: 11px; grid-row: 2 }
+  .match .number.gpui { grid-row: 3 }
+  .match .number .chip { display: flex; font: 500 11px var(--sans); gap: 4px }
+  .match .number .chip::before { width: 7px; height: 7px }
+  .match-bars { grid-column: 2; grid-row: 2 / span 2; gap: 13.5px }
+  .gap { grid-row: 1; grid-column: 2; font-size: 11px; gap: 4px }
+  .gap .chip::before { display: none }
+  .plot.optimized-only .plot-row { grid-template-columns: 66px minmax(0,1fr) 54px 54px }
+}
+.lede { color: var(--quiet); font-size: 15px; line-height: 1.52; max-width: 85ch }
+.group { padding: 3px; gap: 2px; background: var(--soft); border-radius: var(--round) }
+button { font: 500 12px/1.5 var(--sans); padding: 5px 11px; color: var(--quiet); background: transparent;
+         border-radius: max(4px, calc(var(--round) - 2px)); border: 0; cursor: pointer; white-space: nowrap }
+button:hover { color: var(--ink) }
+button[aria-pressed=true] { color: var(--ink); background: var(--paper); box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 14%, transparent); font-weight: 650 }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--rune); outline-offset: 3px }
+section { margin-top: 25px; padding-top: 18px; border-top: 1px solid var(--line) }
+.legend { flex-wrap: wrap; column-gap: 17px; row-gap: 4px; font-size: 12px; color: var(--quiet); margin: 10px 0 14px }
+.legend span { gap: 6px }
+.legend i { width: 18px; height: 9px; border-radius: 2px; --series: var(--quiet) }
+.solid { background: var(--series) }
+.stripe {
+  background-color: color-mix(in srgb, var(--series) 14%, transparent);
+  background-image: repeating-linear-gradient(125deg, transparent 0 3px, color-mix(in srgb, var(--series) 62%, transparent) 3px 4.5px)
+}
+.rune { --series: var(--rune) }
+.gpui { --series: var(--gpui) }
+.chip { gap: 7px; font-weight: 630; white-space: nowrap }
+.chip::before { content: ""; width: 9px; height: 9px; border-radius: 3px; background: var(--series); flex: none }
+.plot { font-size: 13px }
+.plot-row { display: grid; align-items: center; grid-template-columns: 90px 48px minmax(0, 1fr) 74px 74px; gap: 12px; min-height: 32px }
+.plot-row.top { color: var(--quiet); font-size: 11px; min-height: 24px; text-align: right }
+.plot-row.top .axis { position: relative; font-family: var(--mono); font-size: 10px; height: 15px }
+.axis span { position: absolute; transform: translateX(-50%); white-space: nowrap }
+.axis span:first-child { left: 0; transform: none }
+.axis span:nth-child(2) { left: 20% }
+.axis span:nth-child(3) { left: 40% }
+.axis span:nth-child(4) { left: 60% }
+.axis span:nth-child(5) { left: 80% }
+.axis span:last-child { right: 0; transform: none }
+.plot-row .number { text-align: right }
+.plot-row.before .number, .phase { color: var(--quiet) }
+.plot-row.after .number { font-weight: 650 }
+.plot-row.gpui.before { margin-top: 8px }
+.track { height: 32px; border-inline: 1px solid var(--line); display: flex; align-items: center;
+         background: repeating-linear-gradient(to right, transparent 0 calc(20% - 1px), var(--line) calc(20% - 1px) 20%) }
+.bar { height: 15px; display: flex; overflow: hidden; border-radius: 0 3px 3px 0 }
+.bar .stripe { flex: 1 }
+.before .bar { opacity: .67 }
+.note { font-size: 12px; color: var(--quiet); line-height: 1.55; margin-top: 13px }
+.note strong { color: var(--ink); font-weight: 570 }
+.results { margin-top: 22px }
+.results .note { margin-block: 8px 13px }
+.chart-key { margin: 0 0 4px; font-size: 12px; color: var(--quiet); gap: 5px 15px }
+.chart-key span { display: inline-flex; align-items: center; gap: 6px }
+.chart-key i { display: inline-block; height: 8px; width: 20px; background: var(--quiet); border-radius: 2px }
+.chart-key i.baseline, .measure-bar.baseline { opacity: .55 }
+.small-multiples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px }
+.chart-title { margin: 14px 0 0; border-bottom: 1px solid var(--line); padding-bottom: 6px;
+               color: var(--quiet); letter-spacing: .085em; font-size: 11px; font-weight: 680; text-transform: uppercase }
+.chart-title span { text-transform: none; font-weight: 450; letter-spacing: normal; font-size: 12px }
+.chart-title.spread { gap: 0 12px }
+.measure { margin: 0; padding: 9px 0; border-bottom: 1px solid var(--line); break-inside: avoid }
+.measure figcaption { margin-bottom: 6px; gap: 3px; font-size: 14px; font-weight: 630; letter-spacing: -.012em }
+.limit { font-weight: 450; font-size: 11px; color: var(--quiet); white-space: nowrap; letter-spacing: normal }
+.series { display: grid; grid-template-columns: 61px minmax(0,1fr) 46px 62px; align-items: center;
+          gap: 8px; font-size: 12px; font-weight: 550 }
+.series + .series { margin-top: 7px }
+.series .change { font-size: 11px; white-space: nowrap }
+.measures { background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 25%);
+            border-right: 1px solid var(--line); padding: 3px 0; display: grid; gap: 5px }
+.measure-bar { height: 9px; background: var(--series); border-radius: 0 2px 2px 0 }
+.readings { text-align: right; display: grid; gap: 1px; line-height: 15px; font-size: 12px }
+.readings .number:first-child { color: var(--quiet); font-weight: 400 }
+.readings .number:last-child { font-weight: 650 }
+.measure:last-child:nth-child(odd) { grid-column: 1 / -1 }
+.measure:hover { border-bottom-color: var(--quiet) }
+@media (min-width: 860px) {
+  .small-multiples { column-gap: 42px }
+  .series { grid-template-columns: 73px minmax(0,1fr) 56px 71px; font-size: 13px }
+  .readings, .series .change { font-size: 13px }
+  .measure figcaption { font-size: 15px }
+}
+@media (max-width: 670px) {
+  .small-multiples { grid-template-columns: minmax(0, 1fr) }
+  .chart-title { margin-top: 15px }
+  .chart-key { justify-content: flex-start }
+}
+.table { width: 100%; font-size: 13px; font-variant-numeric: tabular-nums }
+.matrix { display: grid; grid-template-columns: minmax(152px, 1.9fr) repeat(2, minmax(0, 3fr)); align-items: stretch }
+.cells { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.12fr);
+         gap: 4px; align-items: center; text-align: right; padding-block: 7px; padding-inline: 10px }
+.cells:last-child, .matrix .head:last-child { padding-right: 0 }
+.matrix > :nth-child(3) { border-left: 1px solid var(--line) }
+.head { display: flex; justify-content: center; padding: 6px 10px; font-weight: 620 }
+.heads { border-block: 1px solid var(--line) }
+.subhead { font-size: 11px; color: var(--quiet); font-weight: 500 }
+.subhead .cells { padding-block: 3px 6px }
+.section-label { text-transform: uppercase; line-height: 1.2; letter-spacing: .085em;
+                 font-size: 10.5px; font-weight: 680; padding: 13px 0 6px; color: var(--quiet); border-bottom: 1px solid var(--line) }
+.metric { border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent) }
+.metric:hover { background: color-mix(in srgb, var(--soft) 65%, transparent) }
+.metric-title { align-self: center; font-size: 13px; padding-block: 5px; line-height: 1.32 }
+.unit { font-size: 11px; color: var(--quiet); margin-left: 4px; white-space: nowrap }
+.cells .number, .cells .change { font-size: 12px; white-space: nowrap }
+.cells .number:nth-child(2) { color: var(--quiet) }
+.cells .number:nth-child(3) { font-weight: 620 }
+.change { justify-self: end; color: var(--quiet); border-radius: 4px; padding: 1px 4px }
+.better, .worse { color: color-mix(in srgb, var(--tone) 60%, var(--ink)); background: color-mix(in srgb, var(--tone) 9%, transparent) }
+.better { --tone: var(--good) }
+.worse { --tone: var(--cost) }
+.compare .cells { grid-template-columns: 1fr 1fr }
+.compare .cells .number { color: var(--ink); font-weight: 500 }
+.compare .chip { justify-content: end }
+.mobile { display: none }
+.fineprint { color: var(--quiet); font-size: 12px }
+details { border-bottom: 1px solid var(--line); padding-block: 12px }
+summary { cursor: pointer; color: var(--ink); font-size: 13px; font-weight: 620; width: fit-content }
+details p { margin: 8px 0 0; max-width: 96ch }
+.footer { margin-top: 18px; font-size: 11px; color: var(--quiet); gap: 6px }
+@media (min-width: 850px) {
+  .matrix { grid-template-columns: minmax(205px, 2fr) repeat(2, minmax(0, 3fr)) }
+  .cells { padding-inline: 19px; gap: 10px }
+  .cells .number, .cells .change, .metric-title { font-size: 14px }
+  .plot-row { grid-template-columns: 104px 62px minmax(0, 1fr) 92px 92px; gap: 15px }
+}
+@media (max-width: 670px) {
+  .title { margin-top: 14px }
+  .lede { font-size: 14px }
+  .plot-row { grid-template-columns: 69px 36px minmax(0, 1fr) 53px 53px; gap: 7px; font-size: 11px }
+  .plot-row.top { font-size: 10px }
+  .axis span:nth-child(2), .axis span:nth-child(3), .axis span:nth-child(4), .axis span:nth-child(5) { display: none }
+  .plot-row .chip { gap: 4px }
+  .plot-row .chip::before { width: 7px; height: 7px }
+  .matrix { grid-template-columns: 1fr }
+  .matrix > :nth-child(3) { border: none }
+  .mobile { display: flex }
+  .head, .subhead > :first-child, .subhead > :last-child { display: none }
+  .subhead .cells { padding-block: 6px }
+  .cells { grid-template-columns: 1.3fr 1fr 1fr 1.15fr; padding: 3px 0 }
+  .compare .cells { grid-template-columns: 1fr 1fr 1fr }
+  .metric-title { padding: 8px 0 1px; font-weight: 600 }
+  .metric { padding-bottom: 6px }
+  .metric .chip, .metric .mobile { font-size: 12px; font-weight: 500 }
+  .source { gap: 5px }
+  .legend { column-gap: 12px; font-size: 11px }
+}
+@media (max-width: 409px) {
+  .plot-row { grid-template-columns: 62px 34px minmax(0,1fr) 43px 43px; gap: 5px; font-size: 10.5px }
+  button { padding: 5px 8px }
+  .phase { font-size: 10px }
+  .plot-row.top { font-size: 9px }
+  .chip { gap: 4px }
+  .cells .number, .change { font-size: 11px }
+}
+@media print {
+  :root { color-scheme: light }
+  body { print-color-adjust: exact; -webkit-print-color-adjust: exact }
+  body.standalone main { padding: 0; width: 100% }
+  .group { background: none; padding: 0 }
+  button[aria-pressed=false], button[aria-selected=false] { display: none }
+  .metric, .plot, .heads, details { break-inside: avoid }
+  .section-label, h2, h3 { break-after: avoid }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="spread">
+      <div class="brand"><svg aria-hidden="true" width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+<mask id="mask0_5_2" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="12" y="12" width="104" height="104">
+<path d="M96 12H32C20.9543 12 12 20.9543 12 32V96C12 107.046 20.9543 116 32 116H96C107.046 116 116 107.046 116 96V32C116 20.9543 107.046 12 96 12Z" fill="white"/>
+</mask>
+<g mask="url(#mask0_5_2)">
+<path d="M116 12H12V116H116V12Z" fill="#D1E0EB"/>
+<path d="M88 55C95.1797 55 101 49.1797 101 42C101 34.8203 95.1797 29 88 29C80.8203 29 75 34.8203 75 42C75 49.1797 80.8203 55 88 55Z" fill="#2389DD"/>
+<path d="M45 116L84 77C91.3333 69.6667 98.6667 69.6667 106 77L126 97V116H45Z" fill="#2389DD"/>
+<mask id="mask1_5_2" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="45" y="71" width="81" height="45">
+<path d="M45 116L84 77C91.3333 69.6667 98.6667 69.6667 106 77L126 97V116H45Z" fill="#D25A5C"/>
+</mask>
+<g mask="url(#mask1_5_2)">
+<g opacity="0.2" style="mix-blend-mode:multiply">
+<path d="M5 94L42 57C48.6667 50.3333 55.3333 50.3333 62 57L121 116H5V94Z" fill="#313131"/>
+</g>
+</g>
+<path d="M0 94L37 57C43.6667 50.3333 50.3333 50.3333 57 57L116 116H0V94Z" fill="#2490E9"/>
+</g>
+<path d="M32 7H96C109.807 7 121 18.1929 121 32V96C121 109.807 109.807 121 96 121H32C18.1929 121 7 109.807 7 96V32C7 18.1929 18.1929 7 32 7Z" stroke-width="10" stroke="white"/>
+</svg> Viu <span>Optimization results</span></div>
+      <div class="source"><span id="baseline-source" hidden>Before <code>eed8cee</code> → After</span><span id="release-source">Release</span><code>6d54581</code></div>
+    </div>
+    <div class="spread title">
+      <h1>Rune vs GPUI CE</h1>
+      <div class="group" role="group" aria-label="Statistic for both sections">
+        <button data-stat="median" aria-pressed="true">Median</button>
+        <button data-stat="p95" aria-pressed="false">P95</button>
+        <button data-stat="p99" aria-pressed="false">P99</button>
+      </div>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Benchmark comparison">
+      <button id="optimized-tab" role="tab" aria-selected="true" aria-controls="optimized">Optimized builds</button>
+      <button id="history-tab" role="tab" aria-selected="false" aria-controls="history" tabindex="-1">Before &amp; after</button>
+    </div>
+  </header>
+  <noscript>Enable JavaScript to display the embedded benchmark measurements.</noscript>
+  <div id="optimized" role="tabpanel" aria-labelledby="optimized-tab" tabindex="0">
+    <p class="lede" id="optimized-summary" aria-live="polite"></p>
+    <div class="match match-header">
+      <span>Measurement</span><span></span>
+      <span class="chip rune">Rune</span><span class="chip gpui">GPUI CE</span>
+      <span>Measured gap</span>
+    </div>
+    <div id="optimized-plots" class="match-body"></div>
+    <p class="note">Each row starts at zero and uses the same scale for both viewers. Gaps are relative to the other viewer. Idle CPU uses percentage points (pp). Higher is better for changes per second. Small gaps can vary between runs.</p>
+  </div>
+  <div id="history" role="tabpanel" aria-labelledby="history-tab" tabindex="0" hidden>
+  <p class="lede" id="summary"></p>
+  <section class="results" aria-labelledby="results-title">
+    <div class="spread">
+      <h2 id="results-title">All measurements</h2>
+      <div class="group" role="group" aria-label="Display measurements">
+        <button data-view="charts" aria-pressed="true" aria-controls="charts">Charts</button>
+        <button data-view="change" aria-pressed="false" aria-controls="results">By framework</button>
+        <button data-view="compare" aria-pressed="false" aria-controls="results">By version</button>
+      </div>
+    </div>
+    <p class="note" id="guide"></p>
+    <div id="charts">
+      <div class="spread chart-key">
+        <span class="chip rune">Rune</span><span class="chip gpui">GPUI CE</span>
+        <span><i class="baseline"></i>Before · top</span><span><i></i>After · bottom</span>
+        <span>↓ Lower is better &nbsp; ↑ Higher is better</span>
+      </div>
+      <div id="plots"></div>
+    </div>
+    <div id="results" class="table" role="table" aria-label="Viu benchmark results" hidden></div>
+    <p class="note">Only changes per second favour higher values. Binary size is fixed across percentiles. Small differences can vary between runs.</p>
+  </section>
+  </div>
+  <section aria-labelledby="nav-title">
+    <div class="spread">
+      <h2 id="nav-title">Navigation timing</h2>
+      <div class="group" role="group" aria-label="Navigation pass">
+        <button data-pass="first" aria-pressed="true">First visit</button>
+        <button data-pass="repeat" aria-pressed="false">Repeat visit</button>
+      </div>
+    </div>
+    <div class="legend">
+      <span><i class="solid"></i>Time to first change</span>
+      <span><i class="stripe"></i>Until photo and blur settle</span>
+    </div>
+    <div id="timing" class="plot" aria-live="polite"></div>
+    <p class="note"><strong>Rune keeps a 280 ms cross-fade.</strong> GPUI CE switches directly, so the first visible change and the settled image can arrive together. Both optimized apps prepare the next image and its blur in advance.</p>
+  </section>
+  <section class="fineprint" aria-label="Benchmark notes">
+    <details>
+      <summary>What changed in each viewer</summary>
+      <p><strong>Rune</strong> starts decoding while the window opens. Its filmstrip worker prepares the next photo, thumbnail and blur. The outgoing layer now starts fading sooner. Resizing RGB photos before expanding to RGBA saves a temporary buffer.</p>
+      <p><strong>GPUI CE</strong> reuses decoder threads, prepares the adjacent photo and backdrop, and shares the prepared thumbnail with the filmstrip.</p>
+      <p>Both viewers can upload smaller textures for opaque photos when they cover every physical display pixel. They retain the original for zooming. Prefetching covers one adjacent JPEG, PNG or WebP, with limits of 32 MiB each for file size and decoded pixels.</p>
+    </details>
+    <details>
+      <summary>Test conditions and sample sizes</summary>
+      <p>Each version ran three pairs of locked release builds with alternating launch order on Linux X11/Xvfb and an NVIDIA GeForce RTX 4070 Laptop GPU. Each app opened the same eight generated 1600 × 1600 JPEGs in a 1040 × 740 window.</p>
+      <p>The runner timed the first photo from process launch. Each pass measured seven right-arrow selections per launch, giving 21 samples per pass per viewer. The second pass followed a wrap to image zero. OS and thumbnail caches could benefit both passes. Random jumps were outside this test.</p>
+      <p>The first visible change requires a 12-level change in any central RGB channel. Completion requires the photo and background to remain within eight levels of their final colours. The 350 ms verification wait is excluded. The X11 polling interval is about 1 ms.</p>
+      <p>Zoom and pan each ran for three seconds per launch at 60 inputs per second. Intervals measure changes to a scanline. A physical display may present frames differently. The interval sample counts below pool all three launches.</p>
+      <p id="samples"></p>
+      <p>Startup, RAM, CPU, VRAM and changes per second each use three samples per build. P95 and P99 use nearest rank and can equal the maximum. CPU is a percentage of one core over five idle seconds. Peak RAM is the process RSS high-water mark. VRAM samples every 50 ms may miss short peaks. Binary size excludes shared libraries.</p>
+      <p>Both release reports are embedded in this file as summaries. The original measurements come from <code>2026-12-29-eed8cee-xvfb.json</code> and the optimized measurements from <code>6d54581-rune-vs-gpui-ce.json</code>. Percentage changes use unrounded data.</p>
+    </details>
+    <div class="spread footer"><span>29 December 2026 · Linux X11 / Xvfb</span><span>3 paired runs per version · RTX 4070 Laptop GPU</span></div>
+  </section>
+</main>
+<!-- Paired reports, in order: benchmarks/results/2026-12-29-eed8cee-xvfb.json
+     and target/benchmarks/6d54581-rune-vs-gpui-ce.json. Units and samples are
+     identical to the summary objects produced by benchmarks/metrics.py. -->
+<script id="measurements" type="application/json">
+[
+  {
+    "viu": {
+      "binary_mib": 50.360816955566406,
+      "idle_cpu_pct": {"n": 3, "median": 0.1991609488640657, "p95": 0.19925470908136145, "p99": 0.19925470908136145},
+      "idle_rss_mib": {"n": 3, "median": 190.94921875, "p95": 191.3671875, "p99": 191.3671875},
+      "peak_rss_mib": {"n": 3, "median": 238.5625, "p95": 246.3046875, "p99": 246.3046875},
+      "peak_vram_mib": {"n": 3, "median": 74.9140625, "p95": 74.9140625, "p99": 74.9140625},
+      "startup_visible_ms": {"n": 3, "median": 115.47393200453371, "p95": 130.70387400512118, "p99": 130.70387400512118},
+      "nav_first_visible_ms": {"n": 21, "median": 215.00268700765446, "p95": 225.10966200206894, "p99": 233.34125099063385},
+      "nav_repeat_visible_ms": {"n": 21, "median": 212.1396559959976, "p95": 220.34802999405656, "p99": 221.66157500760164},
+      "startup_complete_ms": {"n": 3, "median": 115.47393200453371, "p95": 130.70387400512118, "p99": 130.70387400512118},
+      "nav_first_complete_ms": {"n": 21, "median": 420.6894190137973, "p95": 446.0970689979149, "p99": 455.5678570031887},
+      "nav_repeat_complete_ms": {"n": 21, "median": 424.7506060055457, "p95": 441.6699269931996, "p99": 441.9549669983098},
+      "zoom_interval_ms": {"n": 280, "median": 31.025338001199998, "p95": 35.08221200900152, "p99": 38.2064010045724},
+      "zoom_changes_per_sec": {"n": 3, "median": 31.666666666666668, "p95": 32.333333333333336, "p99": 32.333333333333336},
+      "pan_interval_ms": {"n": 258, "median": 32.142190997547004, "p95": 58.6382759938715, "p99": 66.7035369988298},
+      "pan_changes_per_sec": {"n": 3, "median": 28.666666666666668, "p95": 30.0, "p99": 30.0}
+    },
+    "viu-gpui": {
+      "binary_mib": 41.06663513183594,
+      "idle_cpu_pct": {"n": 3, "median": 0.39856896285023796, "p95": 0.39857465001917897, "p99": 0.39857465001917897},
+      "idle_rss_mib": {"n": 3, "median": 277.953125, "p95": 279.296875, "p99": 279.296875},
+      "peak_rss_mib": {"n": 3, "median": 407.76171875, "p95": 431.28515625, "p99": 431.28515625},
+      "peak_vram_mib": {"n": 3, "median": 89.1015625, "p95": 89.1015625, "p99": 89.1015625},
+      "startup_visible_ms": {"n": 3, "median": 577.8620279888855, "p95": 585.4457880050177, "p99": 585.4457880050177},
+      "nav_first_visible_ms": {"n": 21, "median": 95.11666500475258, "p95": 104.63882400654256, "p99": 110.75039900606498},
+      "nav_repeat_visible_ms": {"n": 21, "median": 95.80127200752031, "p95": 101.97302799497265, "p99": 105.29412800678983},
+      "startup_complete_ms": {"n": 3, "median": 577.8620279888855, "p95": 585.4457880050177, "p99": 585.4457880050177},
+      "nav_first_complete_ms": {"n": 21, "median": 95.11666500475258, "p95": 104.63882400654256, "p99": 110.75039900606498},
+      "nav_repeat_complete_ms": {"n": 21, "median": 95.80127200752031, "p95": 101.97302799497265, "p99": 105.29412800678983},
+      "zoom_interval_ms": {"n": 209, "median": 34.25585299555678, "p95": 70.43130800593644, "p99": 81.27177601272706},
+      "zoom_changes_per_sec": {"n": 3, "median": 24.0, "p95": 25.0, "p99": 25.0},
+      "pan_interval_ms": {"n": 217, "median": 38.466215002699755, "p95": 48.73325600055978, "p99": 79.12805800151546},
+      "pan_changes_per_sec": {"n": 3, "median": 24.333333333333332, "p95": 25.0, "p99": 25.0}
+    }
+  },
+  {
+    "viu": {
+      "binary_mib": 50.394569396972656,
+      "idle_cpu_pct": {"n": 3, "median": 0.19916951835808952, "p95": 0.3982784670555974, "p99": 0.3982784670555974},
+      "idle_rss_mib": {"n": 3, "median": 195.1171875, "p95": 195.5703125, "p99": 195.5703125},
+      "peak_rss_mib": {"n": 3, "median": 228.46875, "p95": 229.6953125, "p99": 229.6953125},
+      "peak_vram_mib": {"n": 3, "median": 60.6640625, "p95": 60.9140625, "p99": 60.9140625},
+      "startup_visible_ms": {"n": 3, "median": 98.45380499609746, "p95": 107.19263101054821, "p99": 107.19263101054821},
+      "nav_first_visible_ms": {"n": 21, "median": 108.11197299335618, "p95": 112.85749399394263, "p99": 130.5997449962888},
+      "nav_repeat_visible_ms": {"n": 21, "median": 109.91354800353292, "p95": 113.52162598632276, "p99": 114.00667599809822},
+      "startup_complete_ms": {"n": 3, "median": 98.45380499609746, "p95": 107.19263101054821, "p99": 107.19263101054821},
+      "nav_first_complete_ms": {"n": 21, "median": 328.1362359994091, "p95": 340.69594500761013, "p99": 344.98585099936463},
+      "nav_repeat_complete_ms": {"n": 21, "median": 328.4216720057884, "p95": 336.65886100789066, "p99": 338.3943699882366},
+      "zoom_interval_ms": {"n": 271, "median": 32.52579100080766, "p95": 35.72614400763996, "p99": 39.575504008098505},
+      "zoom_changes_per_sec": {"n": 3, "median": 30.333333333333332, "p95": 31.333333333333332, "p99": 31.333333333333332},
+      "pan_interval_ms": {"n": 264, "median": 31.875398504780605, "p95": 40.946848996100016, "p99": 65.93526000506245},
+      "pan_changes_per_sec": {"n": 3, "median": 29.666666666666668, "p95": 30.666666666666668, "p99": 30.666666666666668}
+    },
+    "viu-gpui": {
+      "binary_mib": 41.11680603027344,
+      "idle_cpu_pct": {"n": 3, "median": 0.39831469943806874, "p95": 0.39842099925134267, "p99": 0.39842099925134267},
+      "idle_rss_mib": {"n": 3, "median": 199.37890625, "p95": 199.69140625, "p99": 199.69140625},
+      "peak_rss_mib": {"n": 3, "median": 221.375, "p95": 222.44921875, "p99": 222.44921875},
+      "peak_vram_mib": {"n": 3, "median": 61.1015625, "p95": 61.1015625, "p99": 61.1015625},
+      "startup_visible_ms": {"n": 3, "median": 495.4792670032475, "p95": 521.3863069948275, "p99": 521.3863069948275},
+      "nav_first_visible_ms": {"n": 21, "median": 48.036566004157066, "p95": 49.64473999280017, "p99": 49.67237800883595},
+      "nav_repeat_visible_ms": {"n": 21, "median": 46.70208800234832, "p95": 48.96071999974083, "p99": 66.14984400221147},
+      "startup_complete_ms": {"n": 3, "median": 495.4792670032475, "p95": 521.3863069948275, "p99": 521.3863069948275},
+      "nav_first_complete_ms": {"n": 21, "median": 48.036566004157066, "p95": 49.64473999280017, "p99": 49.67237800883595},
+      "nav_repeat_complete_ms": {"n": 21, "median": 46.70208800234832, "p95": 48.96071999974083, "p99": 66.14984400221147},
+      "zoom_interval_ms": {"n": 207, "median": 33.17695000441745, "p95": 66.32058600371238, "p99": 80.6130049895728},
+      "zoom_changes_per_sec": {"n": 3, "median": 24.333333333333332, "p95": 25.666666666666668, "p99": 25.666666666666668},
+      "pan_interval_ms": {"n": 249, "median": 32.109531995956786, "p95": 48.79140600678511, "p99": 64.55075299891178},
+      "pan_changes_per_sec": {"n": 3, "median": 29.0, "p95": 29.333333333333332, "p99": 29.333333333333332}
+    }
+  }
+]
+</script>
+<script>
+'use strict';
+if (!getComputedStyle(document.documentElement).getPropertyValue('--font-sans')) {
+  document.body.classList.add('standalone');
+}
+const reports = JSON.parse(document.getElementById('measurements').textContent);
+const apps = ['viu', 'viu-gpui'];
+const names = ['Rune', 'GPUI CE'];
+const versions = ['Before', 'After'];
+const colours = ['rune', 'gpui'];
+const state = {stat: 'median', pass: 'first', view: 'charts', tab: 'optimized'};
+// Each axis starts at zero. Matching measurements share limits across both
+// viewers, both versions, and all three percentiles.
+const measures = [
+  ['Startup', [
+    ['First photo visible', 'startup_visible_ms', 'ms', 600],
+    ['Photo and blur settled', 'startup_complete_ms', 'ms', 600]
+  ]],
+  ['Navigation', [
+    ['First visit · visible', 'nav_first_visible_ms', 'ms', 250],
+    ['Repeat · visible', 'nav_repeat_visible_ms', 'ms', 250],
+    ['First visit · settled', 'nav_first_complete_ms', 'ms', 500],
+    ['Repeat · settled', 'nav_repeat_complete_ms', 'ms', 500]
+  ]],
+  ['Zoom and pan', [
+    ['Zoom interval', 'zoom_interval_ms', 'ms', 100],
+    ['Pan interval', 'pan_interval_ms', 'ms', 100],
+    ['Zoom changes', 'zoom_changes_per_sec', '/s', 40],
+    ['Pan changes', 'pan_changes_per_sec', '/s', 40]
+  ]],
+  ['CPU, memory and storage', [
+    ['Idle RAM', 'idle_rss_mib', 'MiB', 500],
+    ['Peak RAM', 'peak_rss_mib', 'MiB', 500],
+    ['Idle CPU', 'idle_cpu_pct', '%', 0.5],
+    ['Peak VRAM', 'peak_vram_mib', 'MiB', 100],
+    ['Binary size', 'binary_mib', 'MiB', 60]
+  ]]
+];
+function value(app, version, metric) {
+  const stat = reports[version][apps[app]][metric];
+  return typeof stat === 'number' ? stat : stat[state.stat];
+}
+function change(app, metric) {
+  const before = value(app, 0, metric);
+  const after = value(app, 1, metric);
+  return metric === 'idle_cpu_pct' ? after - before : (after / before - 1) * 100;
+}
+function formatValue(num, metric) {
+  return num.toFixed(['idle_cpu_pct', 'binary_mib'].includes(metric) ? 2 : 1);
+}
+function badge(app, metric, inTable = false) {
+  const delta = change(app, metric);
+  const cpu = metric === 'idle_cpu_pct';
+  const rounded = Math.abs(delta).toFixed(cpu ? 2 : 1);
+  const better = metric.endsWith('_per_sec') ? delta > 0 : delta < 0;
+  const tone = Number(rounded) === 0 ? '' : better ? 'better' : 'worse';
+  const sign = !tone ? '' : delta < 0 ? '−' : '+';
+  const suffix = cpu ? ' pp' : '%';
+  return `<span ${inTable ? 'role="cell"' : ''} class="change ${tone}">${sign}${rounded}${suffix}</span>`;
+}
+function chip(app) {
+  return `<span class="chip ${colours[app]}">${names[app]}</span>`;
+}
+function gapLabel(values, metric) {
+  const [rune, gpui] = values;
+  if (formatValue(rune, metric) === formatValue(gpui, metric)) {
+    return '<span>Equal when rounded</span>';
+  }
+  const higher = metric.endsWith('_per_sec');
+  const lead = (higher ? rune > gpui : rune < gpui) ? 0 : 1;
+  const difference = Math.abs(rune - gpui);
+  const gap = metric === 'idle_cpu_pct'
+    ? difference.toFixed(2) + ' pp'
+    : (100 * difference / values[1 - lead]).toFixed(1) + '%';
+  return chip(lead) + `<span>${gap} ${higher ? 'higher' : 'lower'}</span>`;
+}
+function optimizedRow([name, metric, unit, limit]) {
+  const values = apps.map((_, app) => value(app, 1, metric));
+  const bars = values.map((n, app) =>
+    `<div class="measure-bar solid ${colours[app]}" style="width:${100 * n / limit}%"></div>`
+  ).join('');
+  const readings = values.map((n, app) => {
+    const formatted = formatValue(n, metric);
+    return `<div class="number ${colours[app]}" aria-label="${names[app]} ${formatted} ${unit}">
+      ${chip(app)}${formatted}</div>`;
+  }).join('');
+  return `<figure class="match" data-metric="${metric}">
+    <figcaption>${name}<span class="unit">${unit}</span></figcaption>
+    <div class="match-bars" aria-hidden="true">${bars}</div>
+    ${readings}
+    <div class="gap">${gapLabel(values, metric)}</div>
+  </figure>`;
+}
+function renderOptimized() {
+  const label = state.stat === 'median' ? 'Median' : state.stat.toUpperCase();
+  const time = (app, key) => value(app, 1, key).toFixed(1) + ' ms';
+  document.getElementById('optimized-summary').textContent =
+    `${label} startup took ${time(0, 'startup_visible_ms')} in Rune and ${time(1, 'startup_visible_ms')} in GPUI CE. On first visits, GPUI CE showed the first change in ${time(1, 'nav_first_visible_ms')}, compared with ${time(0, 'nav_first_visible_ms')} for Rune.`;
+  document.getElementById('optimized-plots').innerHTML = measures.map(([title, rows]) =>
+    `<h3 class="chart-title">${title}</h3>${rows.map(optimizedRow).join('')}`
+  ).join('');
+}
+function renderHistorySummary() {
+  const reduction = (app, key) => (-change(app, key)).toFixed(1) + '%';
+  const label = state.stat === 'median' ? 'median' : state.stat.toUpperCase();
+  document.getElementById('summary').textContent =
+    `On first visits, ${label} time to the first visible change fell by ${reduction(0, 'nav_first_visible_ms')} for Rune and ${reduction(1, 'nav_first_visible_ms')} for GPUI CE. Peak RAM fell by ${reduction(0, 'peak_rss_mib')} and ${reduction(1, 'peak_rss_mib')}, respectively.`;
+}
+function renderNavigation() {
+  const optimized = state.tab === 'optimized';
+  const prefix = 'nav_' + state.pass;
+  const visible = prefix + '_visible_ms';
+  const settled = prefix + '_complete_ms';
+  // A fixed axis keeps all passes and percentiles visually comparable.
+  let html = `<div class="plot-row top">
+    <span></span><span class="phase"></span>
+    <div class="axis"><span>0</span><span>100</span><span>200</span><span>300</span><span>400</span><span>500 ms</span></div>
+    <span>Visible</span><span>Settled</span></div>`;
+  apps.forEach((_, app) => {
+    versions.forEach((version, index) => {
+      if (optimized && index === 0) return;
+      const first = value(app, index, visible);
+      const full = value(app, index, settled);
+      html += `<div class="plot-row ${colours[app]} ${version.toLowerCase()}">
+        <div>${optimized || index === 0 ? chip(app) : ''}</div><span class="phase">${optimized ? '' : version}</span>
+        <div class="track" aria-hidden="true">
+          <div class="bar" style="width:${full / 5}%">
+            <div class="solid" style="width:${100 * first / full}%"></div><div class="stripe"></div>
+          </div>
+        </div>
+        <span class="number">${first.toFixed(1)}</span><span class="number">${full.toFixed(1)}</span>
+      </div>`;
+    });
+  });
+  const timing = document.getElementById('timing');
+  timing.classList.toggle('optimized-only', optimized);
+  timing.innerHTML = html;
+}
+function chart([name, metric, unit, limit]) {
+  const higher = metric.endsWith('_per_sec');
+  const scale = '0–' + limit + (unit === '%' || higher ? '' : ' ') + unit;
+  const direction = higher ? 'Higher is better' : 'Lower is better';
+  const series = names.map((viewer, app) => {
+    const values = versions.map((_, v) => value(app, v, metric));
+    const bars = values.map((n, v) =>
+      `<div class="measure-bar ${v ? 'optimized' : 'baseline'}" style="width:${100 * n / limit}%"></div>`
+    ).join('');
+    const labels = values.map((n, v) => {
+      const description = `${viewer} · ${versions[v]} · ${formatValue(n, metric)} ${unit}`;
+      return `<span class="number" title="${description}" aria-label="${description}">${formatValue(n, metric)}</span>`;
+    }).join('');
+    return `<div class="series ${colours[app]}">
+      <span>${viewer}</span>
+      <div class="measures" aria-hidden="true">${bars}</div>
+      <div class="readings">${labels}</div>
+      ${badge(app, metric)}
+    </div>`;
+  }).join('');
+  return `<figure class="measure" data-metric="${metric}">
+    <figcaption class="spread">${name}
+      <span class="limit" title="${direction}">${scale} ${higher ? '↑' : '↓'}</span>
+    </figcaption>
+    ${series}
+  </figure>`;
+}
+function renderCharts() {
+  const stat = state.stat === 'median' ? 'Median' : state.stat.toUpperCase();
+  const notes = {
+    'Startup': 'The photo and blur settled on the first visible frame in every run.',
+    'Navigation': 'Visible measures the first change. Settled includes the photo and blur.',
+    'Zoom and pan': '60 inputs per second for three seconds per action.'
+  };
+  document.getElementById('guide').textContent =
+    `${stat} values. Changes are relative to the original build. Idle CPU changes use percentage points (pp).`;
+  document.getElementById('plots').innerHTML = measures.map(([title, rows]) =>
+    `<h3 class="chart-title spread">${title}<span>${notes[title] || ''}</span></h3>
+     <div class="small-multiples">${rows.map(chart).join('')}</div>`
+  ).join('');
+}
+function renderTable() {
+  const byVersion = state.view === 'compare';
+  const table = document.getElementById('results');
+  table.classList.toggle('compare', byVersion);
+  const label = state.stat === 'median' ? 'Medians' : state.stat.toUpperCase() + ' values';
+  const guide = byVersion ? 'Each version shows the two viewers side by side.'
+    : 'Change is relative to the original build. CPU changes are in percentage points (pp).';
+  document.getElementById('guide').textContent = label + ' are shown for both builds. ' + guide;
+  const head = byVersion ? versions : [chip(0), chip(1)];
+  const columns = byVersion ? [chip(0), chip(1)] : ['Before', 'After', 'Change'];
+  const header = `<div class="cells" role="presentation">
+    <span class="mobile">${byVersion ? 'Version' : 'Viewer'}</span>
+    ${columns.map(c => `<span role="columnheader">${c}</span>`).join('')}</div>`;
+  let html = `<div class="heads" role="rowgroup">
+    <div role="row" class="matrix">
+      <div class="head"></div>
+      ${head.map(h => `<div role="columnheader" aria-colspan="${columns.length}" class="head">${h}</div>`).join('')}
+    </div>
+    <div class="matrix subhead" role="row"><div role="columnheader">Measurement</div>${header}${header}</div>
+  </div>`;
+  for (const [title, rows] of measures) {
+    html += `<div class="section-label" role="row"><span role="rowheader">${title}</span></div>`;
+    for (const [name, metric, unit] of rows) {
+      html += `<div class="matrix metric" role="row">
+        <div class="metric-title" role="rowheader">${name}<span class="unit">${unit}</span></div>`;
+      for (let group = 0; group < 2; group++) {
+        html += `<div class="cells" role="presentation"><span class="mobile">${head[group]}</span>`;
+        for (let i = 0; i < 2; i++) {
+          const app = byVersion ? i : group;
+          const version = byVersion ? group : i;
+          const number = formatValue(value(app, version, metric), metric);
+          html += `<span role="cell" class="number" title="${names[app]} · ${versions[version]} · ${name}">${number}</span>`;
+        }
+        html += (byVersion ? '' : badge(group, metric, true)) + '</div>';
+      }
+      html += '</div>';
+    }
+  }
+  table.innerHTML = html;
+}
+function update() {
+  renderNavigation();
+  const optimized = state.tab === 'optimized';
+  document.getElementById('baseline-source').hidden = optimized;
+  document.getElementById('release-source').hidden = !optimized;
+  renderSamples(optimized);
+  if (optimized) {
+    renderOptimized();
+    return;
+  }
+  renderHistorySummary();
+  const charts = state.view === 'charts';
+  document.getElementById('charts').hidden = !charts;
+  document.getElementById('results').hidden = charts;
+  if (charts) renderCharts();
+  else renderTable();
+}
+const tabs = Array.from(document.querySelectorAll('[role=tab]'));
+for (const tab of tabs) {
+  tab.addEventListener('click', () => {
+    state.tab = tab.getAttribute('aria-controls');
+    for (const peer of tabs) {
+      const selected = peer === tab;
+      peer.setAttribute('aria-selected', String(selected));
+      peer.tabIndex = selected ? 0 : -1;
+      document.getElementById(peer.getAttribute('aria-controls')).hidden = !selected;
+    }
+    update();
+  });
+  tab.addEventListener('keydown', event => {
+    const i = tabs.indexOf(tab);
+    const next = {ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length,
+                  Home: 0, End: tabs.length - 1}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  });
+}
+for (const button of document.querySelectorAll('.group button')) {
+  button.addEventListener('click', () => {
+    Object.assign(state, button.dataset);
+    for (const peer of button.parentElement.children) {
+      peer.setAttribute('aria-pressed', String(peer === button));
+    }
+    update();
+  });
+}
+function renderSamples(optimized) {
+  const selected = optimized ? [reports[1]] : reports;
+  const builds = optimized ? 'optimized builds' : 'before → after';
+  document.getElementById('samples').textContent = ['Zoom', 'Pan'].map(action => {
+    const counts = apps.map((app, index) => {
+      const n = selected.map(r => r[app][action.toLowerCase() + '_interval_ms'].n);
+      return names[index] + ' ' + n.join(' → ');
+    });
+    return action + ' intervals, ' + builds + ' · ' + counts.join(' · ') + '.';
+  }).join(' ');
+}
+update();
+</script>
+</body>
+</html>
