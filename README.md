@@ -67,6 +67,16 @@ cargo test --workspace --locked
 
 To keep both commands available, install the GPUI binary with `install -Dm755 target/release/viu-gpui ~/.local/bin/viu-gpui`. This leaves file associations unchanged.
 
+## Compare the viewers
+
+Install `uv`, `Xvfb`, `xvfb-run` and `xauth`, then run the [benchmark suite](benchmarks/README.md).
+
+```sh
+./benchmarks/run
+```
+
+The runner builds both release binaries, drives them on a private X11 display and saves measurements to `target/benchmarks/latest.json`. It times first visits and repeat visits separately, including the blurred backdrop.
+
 ## Local install
 
 Install `xdg-user-dirs`, `xdg-utils` and `desktop-file-utils` alongside the build tools. Run the installer as your regular user.

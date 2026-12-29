@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cargo build --release --workspace --locked --target-dir "${CARGO_TARGET_DIR:-target}"
+exec env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_SESSION_TYPE=x11 VIU_BENCH_XVFB=1 \
+    xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+    uv run --script benchmarks/compare.py "$@"
