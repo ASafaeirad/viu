@@ -51,7 +51,7 @@ fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
     (side(w), side(h))
 }
 
-/// A smaller upload for large opaque stills. Both viewers keep the original
+/// A smaller upload for large opaque stills. Viu keeps the original
 /// for displays and zoom levels that need more physical pixels.
 pub fn overview(data: &RgbaImage) -> Option<RgbaImage> {
     let longest = data.width().max(data.height());
@@ -66,7 +66,7 @@ pub fn overview(data: &RgbaImage) -> Option<RgbaImage> {
     ))
 }
 
-/// Animated frames are handled by each renderer's playback implementation.
+/// The app handles GIF playback.
 pub enum Decoded {
     Gif,
     Raster(RgbaImage),
