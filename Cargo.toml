@@ -6,7 +6,7 @@ rust-version = "1.99"
 
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = [
-    "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm",
+    "bmp", "dds", "exr", "ff", "hdr", "ico", "jpeg", "png", "pnm",
     "qoi", "tga", "tiff", "webp",
 ] }
 jxl-oxide = { version = "0.12.6", features = ["image"] }
@@ -15,11 +15,12 @@ natord = "1.0"
 pollster = "0.4"
 resvg = "0.51"
 rune = { git = "https://github.com/anomalyco/rune", rev = "dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95", default-features = false, features = [
-    "accessibility", "cpu-boot", "native-file-dialog", "embedded-sans", "icons",
+    "accessibility", "animated", "cpu-boot", "native-file-dialog", "embedded-sans", "gif", "icons",
     "wayland-csd-frame", "x11",
 ] }
 
 [dev-dependencies]
+gif = "0.14"
 tempfile = "3"
 
 [profile.dev]

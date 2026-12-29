@@ -24,7 +24,7 @@ Each image starts centered and shrinks to fit if needed. The percentage shows th
 - SVG, SVGZ, BMP, ICO, TIFF (tif, tiff), TGA, QOI, DDS, HDR, EXR
 - PBM, PGM, PPM, PNM, PAM, farbfeld (ff)
 
-Extensions are case-insensitive. Animated and multi-image files show the first frame or primary image.
+Extensions are case-insensitive. Animated GIFs play automatically. For GIFs wider or taller than 8,192 pixels, Viu scales the longest side to 8,192 pixels and uses that size for 100% zoom. Other animated and multi-image files show the first frame or primary image.
 
 ## Build and install
 

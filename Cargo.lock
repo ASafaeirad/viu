@@ -462,9 +462,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
- "color_quant",
  "exr",
- "gif",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -1080,6 +1078,14 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95#dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95"
 
 [[package]]
+name = "rune-codecs"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95#dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95"
+dependencies = [
+ "rune-deflate",
+]
+
+[[package]]
 name = "rune-core"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95#dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95"
@@ -1237,6 +1243,7 @@ version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95#dcf0f6bbb4c4d3412c3cbb4b419f57413620ff95"
 dependencies = [
  "procwatch",
+ "rune-codecs",
  "rune-core",
  "rune-deflate",
  "rune-objc",
@@ -2040,6 +2047,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "viu"
 version = "0.1.0"
 dependencies = [
+ "gif",
  "image",
  "jxl-oxide",
  "libheif-rs",
