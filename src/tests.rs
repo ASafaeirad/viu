@@ -65,7 +65,7 @@ fn viewer(width: u32, height: u32) -> Runtime<Viewer> {
         vec![255; (width * height * 4) as usize],
     )));
     let mut rt = Runtime::new(viewer, ui::view, (400.0, 240.0), Env::new(true, 1.0));
-    rt.on_key = Some(Viewer::on_key);
+    rt.hooks.on_key_capture = Some(Viewer::on_key);
     rt.frame(0.0);
     rt
 }
@@ -76,6 +76,38 @@ fn bounds(rt: &mut Runtime<Viewer>) -> [f32; 4] {
     rt.presented("image").unwrap().0
 }
 
+fn press(rt: &mut Runtime<Viewer>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Default::default(),
+    });
+    rt.frame(0.0);
+}
+
+#[test]
+fn keyboard_shortcuts_work_with_toolbar_focus() {
+    let mut rt = viewer(80, 60);
+    rt.focus_by_role("button", "Next image");
+    let original = bounds(&mut rt);
+    press(&mut rt, Key::Text("+".into()));
+    assert_eq!(bounds(&mut rt)[2], original[2] * STEP);
+    press(&mut rt, Key::Text("-".into()));
+    assert_eq!(bounds(&mut rt), original);
+
+    for (key, position) in [
+        (Key::Right, 2),
+        (Key::Down, 3),
+        (Key::Left, 2),
+        (Key::Up, 1),
+    ] {
+        press(&mut rt, key);
+        assert_eq!(rt.state.gallery.position().0, position);
+    }
+
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.shell_request, Some(rune::Shell::Quit));
+}
+
 #[test]
 fn buttons_and_keys_control_the_same_image() {
     let mut rt = viewer(80, 60);
@@ -83,19 +115,11 @@ fn buttons_and_keys_control_the_same_image() {
     assert_eq!(&original[2..], &[80.0, 60.0]);
     rt.click_by_role("button", "Zoom in");
     assert_eq!(&bounds(&mut rt)[2..], &[100.0, 75.0]);
-    rt.key(KeyEvent {
-        key: Key::Text("-".into()),
-        mods: Default::default(),
-    });
-    rt.frame(0.0);
+    press(&mut rt, Key::Text("-".into()));
     assert_eq!(bounds(&mut rt), original);
     rt.click_by_role("button", "Next image");
     assert_eq!(rt.state.gallery.position(), (2, 4));
-    rt.key(KeyEvent {
-        key: Key::Left,
-        mods: Default::default(),
-    });
-    rt.frame(0.0);
+    press(&mut rt, Key::Left);
     assert_eq!(rt.state.gallery.position(), (1, 4));
 }
 
@@ -111,10 +135,6 @@ fn large_image_fits_above_controls_and_wheel_zoom_resets() {
     rt.wheel_event(rune::WheelEvent::new(0.0, 60.0).at(200.0, 70.0));
     rt.frame(0.0);
     assert!(bounds(&mut rt)[2] > fit[2]);
-    rt.key(KeyEvent {
-        key: Key::Text("0".into()),
-        mods: Default::default(),
-    });
-    rt.frame(0.0);
+    press(&mut rt, Key::Text("0".into()));
     assert_eq!(bounds(&mut rt), fit);
 }

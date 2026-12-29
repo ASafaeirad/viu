@@ -10,10 +10,11 @@ Pass a file to start there, or a folder to start at its first image. With no arg
 
 | Action | Controls |
 | --- | --- |
-| Previous or next | ← or → |
-| Zoom | + or −, mouse wheel, or pinch |
+| Previous image | ← or ↑ |
+| Next image | → or ↓ |
+| Zoom in or out | `+` or `-`, mouse wheel, or pinch |
 | Reset zoom | 0 |
-| Quit | Q or Esc |
+| Quit | Esc or Q |
 
 Each image starts centered and shrinks to fit if needed. The percentage shows the displayed size relative to the original pixels. Wheel zoom follows the pointer.
 

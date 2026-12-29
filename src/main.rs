@@ -53,8 +53,8 @@ impl Viewer {
 
     fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         match &event.key {
-            Key::Left => self.navigate(-1, tx),
-            Key::Right => self.navigate(1, tx),
+            Key::Left | Key::Up => self.navigate(-1, tx),
+            Key::Right | Key::Down => self.navigate(1, tx),
             Key::Escape => tx.quit(),
             Key::Command(c) => return self.shortcut(*c, tx),
             Key::Text(s) => return s.parse().is_ok_and(|c| self.shortcut(c, tx)),
@@ -109,10 +109,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             viewer.image = Some(image);
             true
         }),
-        on_key: Some(Viewer::on_key),
         ..AppSpec::without_init(viewer.title(), (1040.0, 740.0), ui::view)
     }
     .with_state(viewer)
+    .on_key_capture(Viewer::on_key)
     .app_id("viu")
     .run();
     Ok(())
