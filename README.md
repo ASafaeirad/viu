@@ -16,7 +16,7 @@ Pass a file to start there, or a folder to start at its first image. With no arg
 | Zoom in or out | `+` or `-`, mouse wheel, or pinch |
 | Zoom to 200% or back | Double-click |
 | Move a zoomed image | Drag |
-| Switch between Auto and Fit | Click Auto or Fit |
+| Switch between Auto and Fit | `F`, or click Auto or Fit |
 | Reset zoom to the selected mode | `0`, or click the percentage |
 | Quit | Esc or Q |
 

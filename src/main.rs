@@ -106,6 +106,7 @@ impl Viewer {
     }
 
     fn toggle_mode(&mut self) {
+        self.zoom = ui::Zoom::default();
         self.mode = match self.mode {
             ZoomMode::Auto => ZoomMode::Fit,
             ZoomMode::Fit => ZoomMode::Auto,
@@ -224,6 +225,7 @@ impl Viewer {
     fn shortcut(&mut self, key: char, tx: &mut Tx) -> bool {
         match key {
             'q' | 'Q' => tx.quit(),
+            'f' | 'F' => self.toggle_mode(),
             '+' | '=' => self.zoom.step_in(),
             '-' => self.zoom.step_out(),
             '0' => self.zoom = ui::Zoom::default(),
