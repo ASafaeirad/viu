@@ -67,7 +67,7 @@ fn work(queue: &Receiver<Request>, results: &Sender<Decoded>, waker: &Waker) {
             let thumb = panic::catch_unwind(|| images::decode(&path).ok())
                 .ok()
                 .flatten()
-                .and_then(|pixels| images::thumbnail(&pixels));
+                .and_then(|image| images::thumbnail(&image.pixels));
             if results.send((index, thumb)).is_err() {
                 return;
             }

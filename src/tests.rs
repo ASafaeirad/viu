@@ -31,7 +31,7 @@ fn modern_formats_preserve_brightness_and_row_alignment() {
     // Solid #de7b47 swatches. AVIF and HEIC use 12-bit samples and padded rows.
     for ext in ["avif", "heic", "jxl", "webp"] {
         let path = Path::new("tests/fixtures").join(format!("swatch.{ext}"));
-        let pixels = images::decode(&path).unwrap();
+        let pixels = images::decode(&path).unwrap().pixels;
         assert_eq!(pixels.size(), (35, 23));
         for pixel in pixels.rgba().as_chunks::<4>().0 {
             assert!(
@@ -50,7 +50,10 @@ fn svg_preserves_straight_alpha_and_bad_files_return_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transparent.SVG");
     fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="red" opacity=".5"/></svg>"#).unwrap();
-    assert_eq!(images::decode(&path).unwrap().rgba(), [255, 0, 0, 128]);
+    assert_eq!(
+        &images::decode(&path).unwrap().pixels.rgba()[..4],
+        &[255, 0, 0, 128]
+    );
     let broken = dir.path().join("bad.png");
     fs::write(&broken, b"not a PNG").unwrap();
     assert!(images::decode(&broken).is_err());
@@ -93,7 +96,9 @@ fn animated_gif_uses_frame_delays_and_stops_on_navigation() {
     assert_eq!(rt.state.gallery.filename(), "still.gif");
     show(
         &mut rt,
-        images::decode(&dir.path().join("still.gif")).unwrap(),
+        images::decode(&dir.path().join("still.gif"))
+            .unwrap()
+            .pixels,
     );
     // Let the controls hide, so their countdown is not what keeps the window awake.
     idle(&mut rt);
@@ -110,7 +115,7 @@ fn wide_gif_fits_the_texture_limit_and_still_animates() {
         (limit + 1) as u16,
         &[([255, 0, 0, 255], 8), ([0, 0, 255, 255], 12)],
     );
-    let pixels = images::decode(&path).unwrap();
+    let pixels = images::decode(&path).unwrap().pixels;
     assert_eq!(pixels.size(), (limit, 4));
     let rt = runtime(Gallery::open(&path).unwrap(), pixels);
     assert!(rt.wake_deadline().is_some());
@@ -129,18 +134,23 @@ fn single_frame_gif_stays_idle_and_broken_gif_returns_an_error() {
     assert!(images::decode(&path).is_err());
 }
 
-fn runtime(gallery: Gallery, pixels: Pixels) -> Runtime<Viewer> {
+fn runtime(gallery: Gallery, pixels: impl Into<images::Image>) -> Runtime<Viewer> {
     sized_runtime(gallery, pixels, (400.0, 240.0))
 }
 
-fn sized_runtime(gallery: Gallery, pixels: Pixels, size: (f32, f32)) -> Runtime<Viewer> {
+fn sized_runtime(
+    gallery: Gallery,
+    pixels: impl Into<images::Image>,
+    size: (f32, f32),
+) -> Runtime<Viewer> {
+    let image = pixels.into();
     let mut viewer = Viewer::new(gallery);
     viewer
         .thumbs
-        .insert(viewer.gallery.index(), images::thumbnail(&pixels));
+        .insert(viewer.gallery.index(), images::thumbnail(&image.pixels));
     viewer.shown = Some(Shown {
         index: viewer.gallery.index(),
-        image: Ok(pixels),
+        image: Ok(image),
     });
     let mut rt = Runtime::new(viewer, ui::view, size, Env::new(true, 1.0));
     rt.hooks.on_key_capture = Some(Viewer::on_key);
@@ -152,7 +162,7 @@ fn sized_runtime(gallery: Gallery, pixels: Pixels, size: (f32, f32)) -> Runtime<
 /// Lands a finished decode, as the loader does.
 fn show(rt: &mut Runtime<Viewer>, pixels: Pixels) {
     let thumb = images::thumbnail(&pixels);
-    rt.update(|viewer, tx| viewer.receive(Ok((pixels, thumb)), tx));
+    rt.update(|viewer, tx| viewer.receive(Ok((pixels.into(), thumb)), tx));
     rt.frame(0.0);
 }
 
@@ -368,4 +378,50 @@ fn only_solid_images_get_a_blurred_backdrop() {
     };
     assert!(backdrop(255));
     assert!(!backdrop(0));
+}
+
+#[test]
+fn svg_fits_fractional_viewbox_and_renders_at_display_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small.svg");
+    fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2.5 1.25"><rect width="1.25" height="1.25" fill="red"/></svg>"#).unwrap();
+    let mut rt = open_image(&path);
+    assert_eq!(bounds(&mut rt), [0.0, 20.0, 400.0, 200.0]);
+    wait_for_svg(&mut rt, (400, 200));
+    let frame = rt.capture_subtree_pixels("image").unwrap();
+    assert_eq!(
+        &frame.rgba()[199 * 4..201 * 4],
+        &[255, 0, 0, 255, 0, 0, 0, 0]
+    );
+
+    press(&mut rt, Key::Text("+".into()));
+    wait_for_svg(&mut rt, (500, 250));
+    rt.set_viewport((640.0, 240.0), 2.0);
+    wait_for_svg(&mut rt, (1200, 600));
+    press(&mut rt, Key::Text("0".into()));
+    wait_for_svg(&mut rt, (960, 480));
+    assert_eq!(bounds(&mut rt), [80.0, 0.0, 480.0, 240.0]);
+}
+
+fn wait_for_svg(rt: &mut Runtime<Viewer>, expected: (u32, u32)) {
+    let start = std::time::Instant::now();
+    loop {
+        rt.frame(0.0);
+        let image = rt.state.shown.as_ref().unwrap().image.as_ref().unwrap();
+        if image.pixels.size() == expected {
+            return;
+        }
+        if start.elapsed().as_secs() >= 3 {
+            panic!("expected {expected:?}, got {:?}", image.pixels.size());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn svg_icon_renders_at_window_size_even_with_small_intrinsic_dimensions() {
+    let mut rt = open_image(Path::new("icon.svg"));
+    rt.set_viewport((2000.0, 1250.0), 1.0);
+    wait_for_svg(&mut rt, (1250, 1250));
+    assert_eq!(bounds(&mut rt), [375.0, 0.0, 1250.0, 1250.0]);
 }

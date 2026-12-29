@@ -107,9 +107,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(window: Point, pixels: &Pixels) -> Self {
-        let (w, h) = pixels.size();
-        let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    fn new(window: Point, (w, h): Point) -> Self {
         let scale = (window.0 / w).min(window.1 / h);
         Self {
             window,
@@ -533,7 +531,7 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
         .center();
     match &viewer.shown {
         Some(shown) => match &shown.image {
-            Ok(pixels) => {
+            Ok(image) => {
                 // A blurred copy would show through transparent images, so they get a plain
                 // background. The thumbnail averages every pixel, so its alpha tells.
                 let thumb = viewer.thumbs.get(shown.index);
@@ -541,11 +539,19 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
                 if let Some(thumb) = solid {
                     root = root.child(backdrop(shown, thumb));
                 }
-                let frame = Frame::new(window, pixels);
+                let frame = Frame::new(window, image.dimensions());
+                if let Some(tree) = &image.svg {
+                    let scale = viewer.zoom.factor * cx.env().scale;
+                    let target = images::svg_target(frame.fit.0 * scale, frame.fit.1 * scale);
+                    let tree = tree.clone();
+                    viewer
+                        .svg_render
+                        .request_if_changed(&target, move |size| images::render_svg(&tree, size));
+                }
                 stage = gestures(stage, frame).child(photo(
                     viewer,
                     shown,
-                    pixels,
+                    &image.pixels,
                     frame,
                     solid.is_some(),
                 ));

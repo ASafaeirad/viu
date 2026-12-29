@@ -141,18 +141,43 @@ pub fn thumbnail(pixels: &Pixels) -> Option<Pixels> {
     }
 }
 
-pub fn decode(path: &Path) -> Result<Pixels, Box<dyn std::error::Error>> {
+pub struct Image {
+    pub pixels: Pixels,
+    pub svg: Option<Arc<usvg::Tree>>,
+}
+
+impl From<Pixels> for Image {
+    fn from(pixels: Pixels) -> Self {
+        Self { pixels, svg: None }
+    }
+}
+
+impl Image {
+    pub fn dimensions(&self) -> (f32, f32) {
+        if let Some(tree) = &self.svg {
+            return (tree.size().width(), tree.size().height());
+        }
+        let (w, h) = self.pixels.size();
+        (w.max(1) as f32, h.max(1) as f32)
+    }
+}
+
+pub fn decode(path: &Path) -> Result<Image, Box<dyn std::error::Error>> {
     let ext = extension(path);
     if matches!(ext.as_str(), "svg" | "svgz") {
         return decode_svg(path);
     }
 
+    decode_raster(path, &ext).map(Image::from)
+}
+
+fn decode_raster(path: &Path, ext: &str) -> Result<Pixels, Box<dyn std::error::Error>> {
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     let format = reader.format();
     if format == Some(ImageFormat::Gif) {
         return decode_gif(path);
     }
-    if format == Some(ImageFormat::Avif) || matches!(ext.as_str(), "heic" | "heif") {
+    if format == Some(ImageFormat::Avif) || matches!(ext, "heic" | "heif") {
         return decode_heif(reader.into_inner());
     }
 
@@ -212,21 +237,43 @@ fn decode_heif(file: std::io::BufReader<fs::File>) -> Result<Pixels, Box<dyn std
     Ok(Pixels::from_rgba(plane.width, plane.height, rgba))
 }
 
-fn decode_svg(path: &Path) -> Result<Pixels, Box<dyn std::error::Error>> {
+fn decode_svg(path: &Path) -> Result<Image, Box<dyn std::error::Error>> {
     let fonts = usvg::FontdbResolver::system();
     let resolvers = usvg::Resolvers {
         font: &fonts,
         ..Default::default()
     };
     let tree = usvg::Tree::from_data(&fs::read(path)?, &usvg::Options::default(), &resolvers)?;
-    let size = tree.size().to_int_size();
-    let (width, height) = (size.width(), size.height());
-    Limits::default().reserve_buffer(width, height, ColorType::Rgba8)?;
-    let mut canvas = tiny_skia::Pixmap::new(width, height).ok_or("invalid SVG size")?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::identity(),
-        &mut canvas.as_mut(),
+    // A bounded preview for the filmstrip and the first frame, even for huge documents.
+    let size = tree.size();
+    let scale = 256.0 / size.width().max(size.height());
+    let preview = svg_target(size.width() * scale, size.height() * scale);
+    let pixels = render_svg(&tree, preview).ok_or("invalid SVG size")?;
+    Ok(Image {
+        pixels,
+        svg: Some(Arc::new(tree)),
+    })
+}
+
+pub fn svg_target(w: f32, h: f32) -> (u32, u32) {
+    let limits = ImageLimits::new();
+    let scale = (limits.max_side() as f32 / w.max(h))
+        .min((limits.max_pixels() as f32 / (w * h)).sqrt())
+        .min(1.0);
+    let side = |v: f32| ((v * scale).round() as u32).max(1);
+    (side(w), side(h))
+}
+
+pub fn render_svg(tree: &usvg::Tree, (width, height): (u32, u32)) -> Option<Pixels> {
+    Limits::default()
+        .reserve_buffer(width, height, ColorType::Rgba8)
+        .ok()?;
+    let mut canvas = tiny_skia::Pixmap::new(width, height)?;
+    let size = tree.size();
+    let transform = tiny_skia::Transform::from_scale(
+        width as f32 / size.width(),
+        height as f32 / size.height(),
     );
-    Ok(Pixels::from_rgba(width, height, canvas.take_demultiplied()))
+    resvg::render(tree, transform, &mut canvas.as_mut());
+    Some(Pixels::from_rgba(width, height, canvas.take_demultiplied()))
 }
