@@ -26,19 +26,11 @@ Each image starts centered and shrinks to fit if needed. The percentage shows th
 
 Extensions are case-insensitive. Animated GIFs play automatically. For GIFs wider or taller than 8,192 pixels, Viu scales the longest side to 8,192 pixels and uses that size for 100% zoom. Other animated and multi-image files show the first frame or primary image.
 
-## Build and install
+## Build and test
 
 Use Rust 1.99 with Cargo, a C toolchain, pkg-config, and libheif 1.17 or newer with development headers. AVIF and HEIC need AV1 and HEVC decoders in libheif. The file picker uses the XDG desktop portal. A file or folder argument works without the portal.
 
 ```sh
 cargo build --release --locked
 cargo test --locked
-```
-
-To add Viu to your desktop's **Open With** menu, put the binary on your desktop session's PATH and install the launcher. For a user account with `~/.local/bin` on PATH, run
-
-```sh
-install -Dm755 target/release/viu ~/.local/bin/viu
-install -Dm644 viu.desktop ~/.local/share/applications/viu.desktop
-update-desktop-database ~/.local/share/applications
 ```
