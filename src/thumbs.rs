@@ -11,7 +11,7 @@ use crate::images;
 type Request = (usize, PathBuf);
 type Decoded = (usize, Option<Pixels>);
 
-/// Filmstrip thumbnails by gallery index, decoded one at a time off the UI thread.
+/// Filmstrip thumbnails by stable file ID, decoded one at a time off the UI thread.
 #[derive(Default)]
 pub struct Thumbs {
     ready: HashMap<usize, Option<Pixels>>,
@@ -27,17 +27,17 @@ impl Thumbs {
         self.worker = Some((requests, done));
     }
 
-    pub fn request(&mut self, index: usize, path: PathBuf) {
+    pub fn request(&mut self, id: usize, path: PathBuf) {
         if let Some((requests, _)) = &self.worker
-            && self.requested.insert(index)
+            && self.requested.insert(id)
         {
-            let _ = requests.send((index, path));
+            let _ = requests.send((id, path));
         }
     }
 
-    pub fn insert(&mut self, index: usize, thumb: Option<Pixels>) {
-        self.requested.insert(index);
-        self.ready.insert(index, thumb);
+    pub fn insert(&mut self, id: usize, thumb: Option<Pixels>) {
+        self.requested.insert(id);
+        self.ready.insert(id, thumb);
     }
 
     /// Collects finished thumbnails. Returns whether any arrived.
@@ -46,14 +46,14 @@ impl Thumbs {
             return false;
         };
         let before = self.ready.len();
-        for (index, thumb) in done.try_iter() {
-            self.ready.entry(index).or_insert(thumb);
+        for (id, thumb) in done.try_iter() {
+            self.ready.entry(id).or_insert(thumb);
         }
         self.ready.len() > before
     }
 
-    pub fn get(&self, index: usize) -> Option<&Pixels> {
-        self.ready.get(&index)?.as_ref()
+    pub fn get(&self, id: usize) -> Option<&Pixels> {
+        self.ready.get(&id)?.as_ref()
     }
 }
 
@@ -62,13 +62,13 @@ fn work(queue: &Receiver<Request>, results: &Sender<Decoded>, waker: &Waker) {
     while let Ok(request) = queue.recv() {
         pending.push(request);
         // Newest first, so the thumbnails on screen now beat ones scrolled past.
-        while let Some((index, path)) = pending.pop() {
+        while let Some((id, path)) = pending.pop() {
             // One corrupt file must not end the worker.
             let thumb = panic::catch_unwind(|| images::decode(&path).ok())
                 .ok()
                 .flatten()
                 .and_then(|image| images::thumbnail(&image.pixels));
-            if results.send((index, thumb)).is_err() {
+            if results.send((id, thumb)).is_err() {
                 return;
             }
             waker();
