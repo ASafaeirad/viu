@@ -4,7 +4,7 @@ use rune::{
     Transition, Tx, col, el, icon, row, text,
 };
 
-use crate::{Shown, Viewer, images};
+use crate::{Shown, Viewer, ZoomMode, images};
 
 const INSET: f32 = 24.0;
 const BAR_HEIGHT: f32 = 64.0;
@@ -35,7 +35,7 @@ const MESSAGE: TextStyle = TextStyle::new(15.0, 500.0);
 
 type Point = (f32, f32);
 
-/// Zoom relative to the fitted image, and how far its center sits from the window's.
+/// Zoom relative to the selected mode’s image size, and how far its center sits from the window's.
 #[derive(Clone, Copy)]
 pub struct Zoom {
     factor: f32,
@@ -81,7 +81,7 @@ impl Zoom {
 
     fn by(&mut self, ratio: f32, at: Point) {
         let factor = self.factor * ratio;
-        // Zooming out settles on the fitted size instead of stopping just short of it.
+        // Zooming out settles on the starting size instead of stopping just short of it.
         let factor = if ratio < 1.0 && factor < 1.03 {
             MIN_ZOOM
         } else {
@@ -90,40 +90,48 @@ impl Zoom {
         self.to(factor, at);
     }
 
-    fn label(&self) -> String {
+    fn label(&self, mode: ZoomMode) -> String {
         if self.factor <= MIN_ZOOM {
-            "Fit".into()
+            mode.label().into()
         } else {
             format!("{:.0}%", self.factor * 100.0)
         }
     }
 }
 
-/// The window and the image's fitted size inside it.
+/// The window and the image's starting size inside it.
 #[derive(Clone, Copy)]
 struct Frame {
     window: Point,
-    fit: Point,
+    base: Point,
 }
 
 impl Frame {
-    fn new(window: Point, (w, h): Point) -> Self {
+    fn new(window: Point, (w, h): Point, mode: ZoomMode, display_scale: f32) -> Self {
         let scale = (window.0 / w).min(window.1 / h);
+        let scale = match mode {
+            ZoomMode::Auto => scale.min(1.0 / display_scale),
+            ZoomMode::Fit => scale,
+        };
         Self {
             window,
-            fit: (w * scale, h * scale),
+            base: (w * scale, h * scale),
         }
+    }
+
+    fn size(&self, zoom: &Zoom) -> Point {
+        (self.base.0 * zoom.factor, self.base.1 * zoom.factor)
     }
 
     /// `zoom`'s offset, kept from pulling an edge of the image inside the window.
     fn pan(&self, zoom: &Zoom) -> Point {
-        let clamp = |offset: f32, fit: f32, window: f32| {
-            let reach = ((fit * zoom.factor - window) / 2.0).max(0.0);
+        let clamp = |offset: f32, base: f32, window: f32| {
+            let reach = ((base * zoom.factor - window) / 2.0).max(0.0);
             offset.clamp(-reach, reach)
         };
         (
-            clamp(zoom.offset.0, self.fit.0, self.window.0),
-            clamp(zoom.offset.1, self.fit.1, self.window.1),
+            clamp(zoom.offset.0, self.base.0, self.window.0),
+            clamp(zoom.offset.1, self.base.1, self.window.1),
         )
     }
 
@@ -350,6 +358,14 @@ fn bar(viewer: &Viewer, window: f32) -> El {
     let many = viewer.gallery.len() > 1;
     let zoomable = matches!(&viewer.shown, Some(shown) if shown.image.is_ok());
     let zoom = &viewer.zoom;
+    let zoom_action = if zoom.factor > MIN_ZOOM {
+        "Reset zoom"
+    } else {
+        match viewer.mode {
+            ZoomMode::Auto => "Fit image to window",
+            ZoomMode::Fit => "Use automatic zoom",
+        }
+    };
     let visible = viewer.controls.visible;
     let fade = if visible { 0.15 } else { 0.45 };
     let bar = row()
@@ -397,10 +413,18 @@ fn bar(viewer: &Viewer, window: f32) -> El {
             |s, _| s.zoom.step_out(),
         ))
         .child(
-            button("fit", "Fit image to window", READOUT, zoomable, |s, _| {
-                s.zoom = Zoom::default()
+            button("fit", zoom_action, READOUT, zoomable, |s, _| {
+                if s.zoom.factor > MIN_ZOOM {
+                    s.zoom = Zoom::default();
+                } else {
+                    s.toggle_mode();
+                }
             })
-            .child(text(zoom.label()).font(PERCENT).color(Color::WHITE)),
+            .child(
+                text(zoom.label(viewer.mode))
+                    .font(PERCENT)
+                    .color(Color::WHITE),
+            ),
         )
         .child(icon_button(
             &PLUS,
@@ -434,7 +458,7 @@ fn backdrop(shown: &Shown, thumb: &Pixels) -> El {
 
 fn photo(viewer: &Viewer, shown: &Shown, pixels: &Pixels, frame: Frame, solid: bool) -> El {
     let zoom = &viewer.zoom;
-    let (w, h) = (frame.fit.0 * zoom.factor, frame.fit.1 * zoom.factor);
+    let (w, h) = frame.size(zoom);
     let (x, y) = frame.pan(zoom);
     // The shadow follows the image's edges, which a transparent image does not fill.
     let shadow = if solid { 0.35 } else { 0.0 };
@@ -511,16 +535,9 @@ fn message(value: &'static str) -> El {
 pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
     cx.keyboard_focus_only();
     let window = cx.window_size();
-    let cursor = if !viewer.controls.visible {
-        Cursor::Hidden
-    } else if viewer.zoom.factor > MIN_ZOOM {
-        Cursor::Grab
-    } else {
-        Cursor::Default
-    };
+    let mut cursor = Cursor::Default;
     let mut root = el()
         .key("viewer")
-        .cursor(cursor)
         .w_full()
         .h_full()
         .fill(Color::srgb(0x111215));
@@ -539,10 +556,14 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
                 if let Some(thumb) = solid {
                     root = root.child(backdrop(shown, thumb));
                 }
-                let frame = Frame::new(window, image.dimensions());
+                let frame = Frame::new(window, image.dimensions(), viewer.mode, cx.env().scale);
+                let (w, h) = frame.size(&viewer.zoom);
+                if viewer.zoom.factor > MIN_ZOOM && (w > window.0 || h > window.1) {
+                    cursor = Cursor::Grab;
+                }
                 if let Some(tree) = &image.svg {
-                    let scale = viewer.zoom.factor * cx.env().scale;
-                    let target = images::svg_target(frame.fit.0 * scale, frame.fit.1 * scale);
+                    let scale = cx.env().scale;
+                    let target = images::svg_target(w * scale, h * scale);
                     let tree = tree.clone();
                     viewer
                         .svg_render
@@ -561,6 +582,10 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
         None => stage = stage.child(message("Loading…")),
     }
 
+    if !viewer.controls.visible {
+        cursor = Cursor::Hidden;
+    }
+    root = root.cursor(cursor);
     root.on_pointer_move_local(|s: &mut Viewer, _, tx| {
         // Only the hide timer changes while the controls are up, so skip the redraw.
         if s.controls.visible {

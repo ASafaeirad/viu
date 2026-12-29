@@ -16,10 +16,13 @@ Pass a file to start there, or a folder to start at its first image. With no arg
 | Zoom in or out | `+` or `-`, mouse wheel, or pinch |
 | Zoom to 200% or back | Double-click |
 | Move a zoomed image | Drag |
-| Fit to window | 0, or click the percentage |
+| Switch between Auto and Fit | Click Auto or Fit |
+| Reset zoom to the selected mode | `0`, or click the percentage |
 | Quit | Esc or Q |
 
-Each image starts scaled to fit the window, over a blurred copy of itself. Images with transparency get a plain dark background instead. Zoom runs from that size, shown as Fit, up to 400% of it. Wheel zoom and double-click follow the pointer.
+Auto is the default. It shrinks large images to fit the window and shows smaller images at actual size. Fit also enlarges small images to fill the available space. Viu remembers your choice in `$XDG_STATE_HOME/viu/zoom` (usually `~/.local/state/viu/zoom`).
+
+Each image appears over a blurred copy of itself. Images with transparency get a plain dark background instead. Zoom runs up to 400% of the selected mode’s starting size. Wheel zoom and double-click follow the pointer.
 
 The controls and pointer hide after two seconds without input. Moving the pointer or pressing a shortcut brings them back. Hovering over a thumbnail shows its file name, and the wheel scrolls the thumbnails.
 
