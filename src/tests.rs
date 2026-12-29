@@ -145,9 +145,10 @@ fn sized_runtime(
 ) -> Runtime<Viewer> {
     let image = pixels.into();
     let mut viewer = Viewer::new(gallery, None);
-    viewer
-        .thumbs
-        .insert(viewer.gallery.index(), images::thumbnail(&image.pixels));
+    viewer.thumbs.insert(
+        viewer.gallery.id(viewer.gallery.index()),
+        images::thumbnail(&image.pixels),
+    );
     viewer.shown = Some(Shown {
         index: viewer.gallery.index(),
         image: Ok(image),
@@ -368,6 +369,7 @@ fn filmstrip_centers_the_current_image() {
     let off_center = |rt: &mut Runtime<Viewer>, key: &str| {
         rt.settle_all();
         rt.frame(0.0);
+        rt.frame(0.0);
         let strip = rt.presented("strip").unwrap().0;
         let thumb = rt.presented(key).unwrap().0;
         (thumb[0] + thumb[2] / 2.0 - strip[0] - strip[2] / 2.0).abs()
@@ -459,4 +461,138 @@ fn svg_icon_renders_at_window_size_even_with_small_intrinsic_dimensions() {
     rt.set_viewport((2000.0, 1250.0), 1.0);
     wait_for_svg(&mut rt, (1250, 1250));
     assert_eq!(bounds(&mut rt), [375.0, 0.0, 1250.0, 1250.0]);
+}
+
+#[test]
+fn deletion_requires_confirmation_and_preserves_neighbors() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["a.gif", "b.gif", "c.gif"].map(|name| dir.path().join(name));
+    for path in &paths {
+        write_gif(path, 8, &[([255; 4], 0)]);
+    }
+    let mut rt = open_image(&paths[1]);
+    press(&mut rt, Key::Delete);
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Delete);
+    assert_eq!(rt.state.gallery.current(), paths[1]);
+    assert!(paths[1].exists());
+    press(&mut rt, Key::Escape);
+    assert!(rt.shell_request.is_none());
+    assert!(rt.state.deletion.is_none());
+    rt.click_by_role("button", "Delete image");
+    rt.click_by_role("button", "Cancel");
+    assert!(paths[1].exists());
+    press(&mut rt, Key::Delete);
+    rt.click_by_role("button", "Delete");
+    assert!(!paths[1].exists());
+    assert_eq!(rt.state.gallery.current(), paths[2]);
+    assert_eq!(rt.state.gallery.id(1), 2);
+    for index in [2, 0] {
+        show(&mut rt, images::decode(&paths[index]).unwrap().pixels);
+        assert_eq!(rt.state.gallery.current(), paths[index]);
+        press(&mut rt, Key::Delete);
+        rt.click_by_role("button", "Delete");
+        assert!(!paths[index].exists());
+    }
+    assert_eq!(rt.shell_request, Some(rune::Shell::Quit));
+}
+
+#[test]
+fn failed_deletion_keeps_the_gallery_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gone.gif");
+    write_gif(&path, 8, &[([255; 4], 0)]);
+    let mut rt = open_image(&path);
+    press(&mut rt, Key::Delete);
+    fs::remove_file(&path).unwrap();
+    rt.click_by_role("button", "Delete");
+    assert!(matches!(rt.state.deletion, Some(DeleteDialog::Failed(_))));
+    rt.click_by_role("button", "Close");
+    assert_eq!(rt.state.gallery.current(), path);
+    assert!(rt.shell_request.is_none());
+}
+
+#[test]
+fn delete_is_blocked_while_the_previous_image_is_still_on_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.gif", "b.gif"] {
+        write_gif(&dir.path().join(name), 8, &[([255; 4], 0)]);
+    }
+    let mut rt = open_image(&dir.path().join("a.gif"));
+    rt.update(|viewer, tx| {
+        viewer.navigate(1, tx);
+        viewer.on_key(
+            &KeyEvent {
+                key: Key::Delete,
+                mods: Default::default(),
+            },
+            tx,
+        );
+        assert!(viewer.deletion.is_none());
+    });
+}
+
+#[test]
+fn delete_dialog_keyboard_focus() {
+    let focused = |rt: &Runtime<Viewer>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("Sunset over the mountains and a very long filename 0123456789.gif");
+    write_gif(&path, 8, &[([255; 4], 0)]);
+    let mut rt = open_image(&path);
+    rt.click_by_role("button", "Delete image");
+    rt.frame(0.0);
+    assert_eq!(focused(&rt).as_deref(), Some("confirm-delete"));
+    press(&mut rt, Key::Left);
+    assert_eq!(focused(&rt).as_deref(), Some("cancel"));
+    press(&mut rt, Key::Right);
+    assert_eq!(focused(&rt).as_deref(), Some("confirm-delete"));
+    press(&mut rt, Key::Tab);
+    assert_eq!(focused(&rt).as_deref(), Some("cancel"));
+    press(&mut rt, Key::Enter);
+    assert!(path.exists());
+    assert!(rt.state.deletion.is_none());
+    press(&mut rt, Key::Delete);
+    assert_eq!(focused(&rt).as_deref(), Some("confirm-delete"));
+    press(&mut rt, Key::Enter);
+    assert!(!path.exists());
+}
+
+#[test]
+fn clicking_outside_the_delete_prompt_cancels_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("desert-panorama_2026-11-08_final-export-for-print_v3-with-a-long-name.gif");
+    write_gif(&path, 8, &[([90, 120, 160, 255], 0)]);
+    let mut rt = open_image(&path);
+    for width in [1040.0, 400.0] {
+        rt.set_viewport((width, 500.0), 1.0);
+        press(&mut rt, Key::Delete);
+        rt.settle_all();
+        rt.frame(0.0);
+        let [x, y, w, h] = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("delete-dialog"))
+            .unwrap()
+            .rect;
+        assert_eq!(w, f32::min(600.0, width - 48.0));
+        assert_eq!(y + h, 476.0);
+        rt.pointer_down(x + 5.0, y + h / 2.0);
+        rt.pointer_up(x + 5.0, y + h / 2.0);
+        rt.frame(0.0);
+        assert!(rt.state.deletion.is_some());
+        rt.pointer_down(5.0, 5.0);
+        rt.pointer_up(5.0, 5.0);
+        rt.frame(0.0);
+        assert!(rt.state.deletion.is_none());
+        assert!(path.exists());
+    }
 }

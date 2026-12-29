@@ -20,7 +20,7 @@ const THUMB_GAP: f32 = 8.0;
 const STRIP_PADDING: f32 = 4.0;
 const STRIP_HEIGHT: f32 = 56.0;
 /// Everything in the bar except the file name and the filmstrip.
-const BAR_FIXED: f32 = BAR_START + INFO_GAP + 4.0 * BUTTON + SEPARATOR + READOUT + BAR_END;
+const BAR_FIXED: f32 = BAR_START + INFO_GAP + 5.0 * BUTTON + SEPARATOR + READOUT + BAR_END;
 
 const ZOOM_STOPS: [f32; 6] = [1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 const MIN_ZOOM: f32 = ZOOM_STOPS[0];
@@ -32,6 +32,13 @@ const NAME: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
 const COUNT: TextStyle = TextStyle::new(13.0, 500.0).lh(17.0).features("'tnum' 1");
 const PERCENT: TextStyle = TextStyle::new(14.0, 500.0).features("'tnum' 1");
 const MESSAGE: TextStyle = TextStyle::new(15.0, 500.0);
+const DIALOG_TITLE: TextStyle = TextStyle::new(15.0, 600.0).lh(20.0);
+const DIALOG_NOTE: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
+const DIALOG_ACTION: TextStyle = TextStyle::new(14.0, 600.0);
+
+const DIALOG: f32 = 600.0;
+/// Below this width the dialog's buttons move under its text.
+const DIALOG_ONE_ROW: f32 = 496.0;
 
 type Point = (f32, f32);
 
@@ -150,6 +157,10 @@ macro_rules! glyph {
     };
 }
 
+glyph!(
+    DELETE,
+    "M4 7h16M9 7V4.5h6V7M6.5 7l.8 12.5h9.4L17.5 7M10 11v5M14 11v5"
+);
 glyph!(PREV, "M15 5l-7 7 7 7");
 glyph!(NEXT, "M9 5l7 7-7 7");
 glyph!(MINUS, "M5 12h14");
@@ -190,32 +201,31 @@ fn icon_button(
     button(glyph.name, label, BUTTON, enabled, press).child(icon(glyph, 20.0).color(Color::WHITE))
 }
 
+fn filename(name: &str, font: TextStyle) -> El {
+    // Keep the extension readable when a long name is cut.
+    let (stem, extension) = name.split_at(name.rfind('.').unwrap_or(name.len()));
+    row()
+        .child(
+            text(stem)
+                .font(font)
+                .color(Color::WHITE)
+                .truncate()
+                .shrink(),
+        )
+        .child(text(extension).font(font).color(Color::WHITE))
+}
+
 fn info(viewer: &Viewer, width: f32) -> El {
     let index = viewer.gallery.index();
     let name = viewer
         .gallery
         .name(viewer.peek.unwrap_or(index))
         .into_owned();
-    // Keep the extension readable when a long name is cut.
-    let (stem, extension) = name.split_at(name.rfind('.').unwrap_or(name.len()));
     col()
         .w(width)
         .mr(INFO_GAP)
         .instant_changes()
-        .child(
-            row()
-                .key("name")
-                .w_full()
-                .help(name.clone())
-                .child(
-                    text(stem)
-                        .font(NAME)
-                        .color(Color::WHITE)
-                        .truncate()
-                        .shrink(),
-                )
-                .child(text(extension).font(NAME).color(Color::WHITE)),
-        )
+        .child(filename(&name, NAME).key("name").w_full().help(name))
         .child(
             text(format!("{} of {}", index + 1, viewer.gallery.len()))
                 .font(COUNT)
@@ -232,12 +242,16 @@ fn thumb_width(pixels: &Pixels) -> f32 {
 
 /// The width of a filmstrip cell. A thumbnail still loading is a square.
 fn cell_width(viewer: &Viewer, index: usize) -> f32 {
-    viewer.thumbs.get(index).map_or(THUMB, thumb_width)
+    viewer
+        .thumbs
+        .get(viewer.gallery.id(index))
+        .map_or(THUMB, thumb_width)
 }
 
 fn thumb(viewer: &Viewer, index: usize, visible: bool) -> El {
+    let id = viewer.gallery.id(index);
     let current = index == viewer.gallery.index();
-    let pixels = viewer.thumbs.get(index);
+    let pixels = viewer.thumbs.get(id);
     let opacity = if current { 1.0 } else { 0.62 };
     let picture = el()
         .w_full()
@@ -249,7 +263,7 @@ fn thumb(viewer: &Viewer, index: usize, visible: bool) -> El {
             Curve::tween(0.15, Easing::EASE),
         );
     let button = el()
-        .key(format!("thumb-{index}"))
+        .key(format!("thumb-{id}"))
         .size(cell_width(viewer, index), THUMB)
         .radius(9.0)
         .role("button")
@@ -263,7 +277,7 @@ fn thumb(viewer: &Viewer, index: usize, visible: bool) -> El {
         .hover_group()
         .on_mount(move |s: &mut Viewer, _| {
             let path = s.gallery.path(index).to_owned();
-            s.thumbs.request(index, path);
+            s.thumbs.request(id, path);
         })
         .on_hover_change(move |s: &mut Viewer, inside, _| {
             if inside {
@@ -348,6 +362,22 @@ fn strip(viewer: &Viewer, starts: &[f32], full: f32, width: f32) -> El {
         )
 }
 
+/// The frosted surface shared by the toolbar and the delete confirmation.
+fn glass(surface: El, fill: f32, shadow: f32) -> El {
+    surface
+        .radius(20.0)
+        .backdrop_blur(BackdropBlur::new(22.0).saturate(1.5))
+        .fill(Color::srgb(0x141519).alpha(fill))
+        .border(1.0, Color::WHITE.alpha(0.14))
+        .box_shadow(Shadow {
+            y: 10.0,
+            blur: 32.0,
+            spread: -8.0,
+            color: Color::BLACK.alpha(shadow),
+            ..Shadow::default()
+        })
+}
+
 fn bar(viewer: &Viewer, window: f32) -> El {
     // The filmstrip gives up space first, then the file name.
     let room = (window - 2.0 * INSET - BAR_FIXED).max(0.0);
@@ -368,23 +398,12 @@ fn bar(viewer: &Viewer, window: f32) -> El {
     };
     let visible = viewer.controls.visible;
     let fade = if visible { 0.15 } else { 0.45 };
-    let bar = row()
+    let bar = glass(row(), 0.7, 0.5)
         .key("controls")
         .h(BAR_HEIGHT)
         .pl(BAR_START)
         .pr(BAR_END)
         .center_y()
-        .radius(20.0)
-        .backdrop_blur(BackdropBlur::new(22.0).saturate(1.5))
-        .fill(Color::srgb(0x141519).alpha(0.7))
-        .border(1.0, Color::WHITE.alpha(0.14))
-        .box_shadow(Shadow {
-            y: 10.0,
-            blur: 32.0,
-            spread: -8.0,
-            color: Color::BLACK.alpha(0.5),
-            ..Shadow::default()
-        })
         .opacity(if visible { 1.0 } else { 0.0 })
         .opacity_motion(Curve::tween(fade, Easing::EASE))
         .hit()
@@ -431,6 +450,12 @@ fn bar(viewer: &Viewer, window: f32) -> El {
             "Zoom in",
             zoomable && zoom.factor < MAX_ZOOM,
             |s, _| s.zoom.step_in(),
+        ))
+        .child(icon_button(
+            &DELETE,
+            "Delete image",
+            viewer.can_delete(),
+            Viewer::prompt_delete,
         ));
     if visible { bar } else { bar.inert() }
 }
@@ -551,7 +576,7 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
             Ok(image) => {
                 // A blurred copy would show through transparent images, so they get a plain
                 // background. The thumbnail averages every pixel, so its alpha tells.
-                let thumb = viewer.thumbs.get(shown.index);
+                let thumb = viewer.thumbs.get(viewer.gallery.id(shown.index));
                 let solid = thumb.filter(|thumb| images::opaque(thumb));
                 if let Some(thumb) = solid {
                     root = root.child(backdrop(shown, thumb));
@@ -582,6 +607,15 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
         None => stage = stage.child(message("Loading…")),
     }
 
+    if let Some(dialog) = &viewer.deletion {
+        return root.child(stage).child(veil()).child(
+            row()
+                .key("delete-slot")
+                .pin(Some(INSET), None, Some(INSET), Some(INSET))
+                .center()
+                .child(delete_dialog(viewer, dialog, window.0)),
+        );
+    }
     if !viewer.controls.visible {
         cursor = Cursor::Hidden;
     }
@@ -599,5 +633,125 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
             .pin(Some(INSET), None, Some(INSET), Some(INSET))
             .center()
             .child(bar(viewer, window.0)),
+    )
+}
+
+fn dialog_button(
+    key: &'static str,
+    label: &'static str,
+    fill: Color,
+    hover: Color,
+    press: fn(&mut Viewer, &mut Tx),
+) -> El {
+    button(key, label, 92.0, true, press)
+        .fill(fill)
+        .hover_fill(hover)
+        .focus_ring(2.0, 2.0, Color::WHITE)
+        .on_key(move |s, event, tx| {
+            if event.key == rune::Key::Enter || matches!(&event.key, rune::Key::Text(c) if c == " ")
+            {
+                press(s, tx);
+                return true;
+            }
+            false
+        })
+        .child(text(label).font(DIALOG_ACTION).color(Color::WHITE))
+}
+
+fn dialog_motion(layer: El, transition: Transition) -> El {
+    layer.transition(transition).transition_motion(
+        Curve::tween(0.18, Easing::EASE_OUT),
+        Curve::tween(0.1, Easing::EASE_OUT),
+    )
+}
+
+/// Dims the image behind the confirmation.
+fn veil() -> El {
+    dialog_motion(
+        el().key("delete-veil")
+            .a11y_hidden()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::BLACK.alpha(0.38)),
+        Transition::opacity(),
+    )
+}
+
+/// The confirmation, which takes the toolbar's place.
+fn delete_dialog(viewer: &Viewer, dialog: &crate::DeleteDialog, window: f32) -> El {
+    let cancel = |label| {
+        dialog_button(
+            "cancel",
+            label,
+            Color::WHITE.alpha(0.14),
+            Color::WHITE.alpha(0.24),
+            Viewer::dismiss_delete,
+        )
+    };
+    let actions = row().gap(8.0);
+    let (verb, end, note, actions) = match dialog {
+        crate::DeleteDialog::Confirm => (
+            "Delete",
+            "?",
+            "This permanently deletes the file from disk.",
+            actions.child(cancel("Cancel")).child(dialog_button(
+                "confirm-delete",
+                "Delete",
+                Color::srgb(0xc22f3d),
+                Color::srgb(0xa92532),
+                Viewer::confirm_delete,
+            )),
+        ),
+        crate::DeleteDialog::Failed(error) => (
+            "Couldn’t delete",
+            "",
+            error.as_str(),
+            actions.child(cancel("Close")),
+        ),
+    };
+    let name = viewer.gallery.filename();
+    let title = |value| text(value).font(DIALOG_TITLE).color(Color::WHITE);
+    let heading = row()
+        .w_full()
+        .help(viewer.gallery.current().display().to_string())
+        .child(title(verb).mr(4.0))
+        .child(filename(&name, DIALOG_TITLE).shrink())
+        .child(title(end));
+    let width = DIALOG.min(window - 2.0 * INSET);
+    let one_row = width >= DIALOG_ONE_ROW;
+    let summary = row()
+        .center_y()
+        .gap(14.0)
+        .child(icon(&DELETE, 22.0).color(Color::srgb(0xff8f97)))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .child(heading)
+                .child(text(note).font(DIALOG_NOTE).color(Color::srgb(0xdcdcdf))),
+        );
+    let panel = if one_row {
+        row()
+            .center_y()
+            .gap(14.0)
+            .child(summary.grow(1.0).shrink())
+            .child(actions)
+    } else {
+        col()
+            .gap(10.0)
+            .child(summary.w_full())
+            .child(row().w_full().child(rune::spacer()).child(actions))
+    };
+    dialog_motion(
+        glass(panel, 0.82, 0.6)
+            .key("delete-dialog")
+            .role("alertdialog")
+            .label(format!("{verb} {name}{end} {note}"))
+            .modal_tx(true, Viewer::dismiss_delete)
+            .w(width)
+            .pl(BAR_START)
+            .pr(10.0)
+            .pt(10.0)
+            .pb(10.0),
+        Transition::scale(0.985).combined(Transition::offset(0.0, 6.0)),
     )
 }

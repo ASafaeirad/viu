@@ -18,6 +18,7 @@ Pass a file to start there, or a folder to start at its first image. With no arg
 | Move a zoomed image | Drag |
 | Switch between Auto and Fit | `F`, or click Auto or Fit |
 | Reset zoom to the selected mode | `0`, or click the percentage |
+| Permanently delete the current file | Delete key or trash icon, then Enter to confirm. Tab or ←/→ changes focus. Esc cancels. |
 | Quit | Esc or Q |
 
 Auto is the default. It shrinks large images to fit the window and shows smaller images at actual size. Fit also enlarges small images to fill the available space. Viu remembers your choice in `$XDG_STATE_HOME/viu/zoom` (usually `~/.local/state/viu/zoom`).

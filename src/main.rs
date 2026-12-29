@@ -59,7 +59,13 @@ impl ZoomMode {
     }
 }
 
+enum DeleteDialog {
+    Confirm,
+    Failed(String),
+}
+
 struct Viewer {
+    deletion: Option<DeleteDialog>,
     gallery: Gallery,
     loader: Latest<Decoded>,
     svg_render: Latest<Option<Pixels>>,
@@ -87,6 +93,7 @@ impl Viewer {
     fn new(gallery: Gallery, mode_path: Option<PathBuf>) -> Self {
         Self {
             gallery,
+            deletion: None,
             loader: Latest::default(),
             svg_render: Latest::default(),
             shown: None,
@@ -137,7 +144,7 @@ impl Viewer {
         let index = self.gallery.index();
         self.svg_render.cancel();
         let image = decoded.map(|(image, thumb)| {
-            self.thumbs.insert(index, thumb);
+            self.thumbs.insert(self.gallery.id(index), thumb);
             image
         });
         if let Err(error) = &image {
@@ -198,8 +205,67 @@ impl Viewer {
         changed
     }
 
+    fn can_delete(&self) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|shown| shown.index == self.gallery.index())
+    }
+
+    fn prompt_delete(&mut self, tx: &mut Tx) {
+        if self.can_delete() {
+            self.peek = None;
+            self.deletion = Some(DeleteDialog::Confirm);
+            tx.focus("confirm-delete", true);
+            self.wake(tx);
+        }
+    }
+
+    fn dismiss_delete(&mut self, tx: &mut Tx) {
+        self.deletion = None;
+        // The toolbar was gone while the prompt was up, so it never saw the pointer leave.
+        self.controls.hovered = false;
+        self.wake(tx);
+    }
+
+    fn confirm_delete(&mut self, tx: &mut Tx) {
+        if !matches!(self.deletion, Some(DeleteDialog::Confirm)) || !self.can_delete() {
+            return;
+        }
+        self.dismiss_delete(tx);
+        match self.gallery.delete_current() {
+            Err(error) => {
+                self.deletion = Some(DeleteDialog::Failed(error.to_string()));
+                tx.focus("cancel", true);
+            }
+            Ok(false) => tx.quit(),
+            Ok(true) => {
+                self.shown = None;
+                self.svg_render.cancel();
+                self.strip_scroll = 0.0;
+                tx.set_title(self.title());
+                self.load();
+            }
+        }
+    }
+
     fn on_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.deletion.is_some() {
+            match &event.key {
+                Key::Escape => self.dismiss_delete(tx),
+                Key::Left => tx.focus("cancel", true),
+                Key::Right if matches!(self.deletion, Some(DeleteDialog::Confirm)) => {
+                    tx.focus("confirm-delete", true)
+                }
+                Key::Tab | Key::Enter | Key::Text(_) => return false,
+                _ => {}
+            }
+            return true;
+        }
         let handled = match &event.key {
+            Key::Delete => {
+                self.prompt_delete(tx);
+                true
+            }
             Key::Left | Key::Up => {
                 self.navigate(-1, tx);
                 true

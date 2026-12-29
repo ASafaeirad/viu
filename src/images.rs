@@ -30,7 +30,7 @@ fn filename(path: &Path) -> Cow<'_, str> {
 }
 
 pub struct Gallery {
-    files: Vec<PathBuf>,
+    files: Vec<(usize, PathBuf)>,
     index: usize,
 }
 
@@ -72,15 +72,34 @@ impl Gallery {
             natord::compare_ignore_case(&filename(a), &filename(b)).then_with(|| a.cmp(b))
         });
         let index = files.iter().position(|file| file == &path).unwrap_or(0);
-        Ok(Self { files, index })
+        Ok(Self {
+            files: files.into_iter().enumerate().collect(),
+            index,
+        })
     }
 
     pub fn current(&self) -> &Path {
-        &self.files[self.index]
+        self.path(self.index)
     }
 
     pub fn path(&self, index: usize) -> &Path {
-        &self.files[index]
+        &self.files[index].1
+    }
+
+    /// Stable thumbnail key even when earlier files are removed.
+    pub fn id(&self, index: usize) -> usize {
+        self.files[index].0
+    }
+
+    /// Keep a valid selection until the window closes on the final file.
+    pub fn delete_current(&mut self) -> std::io::Result<bool> {
+        fs::remove_file(self.current())?;
+        if self.len() == 1 {
+            return Ok(false);
+        }
+        self.files.remove(self.index);
+        self.select(self.index);
+        Ok(true)
     }
 
     pub fn filename(&self) -> Cow<'_, str> {
