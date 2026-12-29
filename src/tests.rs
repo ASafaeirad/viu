@@ -127,7 +127,7 @@ fn single_frame_gif_stays_idle_and_broken_gif_returns_an_error() {
     let path = dir.path().join("still.gif");
     write_gif(&path, 8, &[([255, 0, 0, 255], 0)]);
     let mut rt = open_image(&path);
-    assert_eq!(&bounds(&mut rt)[2..], &[400.0, 200.0]);
+    assert_eq!(&bounds(&mut rt)[2..], &[8.0, 4.0]);
     assert_eq!(rt.wake_deadline(), None);
 
     fs::write(&path, b"GIF89a").unwrap();
@@ -144,7 +144,7 @@ fn sized_runtime(
     size: (f32, f32),
 ) -> Runtime<Viewer> {
     let image = pixels.into();
-    let mut viewer = Viewer::new(gallery);
+    let mut viewer = Viewer::new(gallery, None);
     viewer
         .thumbs
         .insert(viewer.gallery.index(), images::thumbnail(&image.pixels));
@@ -226,12 +226,35 @@ fn buttons_and_keys_control_the_same_image() {
     press(&mut rt, Key::Text("-".into()));
     assert_eq!(bounds(&mut rt), original);
     press(&mut rt, Key::Text("+".into()));
-    rt.click_by_role("button", "Fit image to window");
+    rt.click_by_role("button", "Reset zoom");
     assert_eq!(bounds(&mut rt), original);
     rt.click_by_role("button", "Next image");
     assert_eq!(rt.state.gallery.index(), 1);
     press(&mut rt, Key::Left);
     assert_eq!(rt.state.gallery.index(), 0);
+}
+
+#[test]
+fn auto_caps_zoom_at_actual_pixels_and_fit_can_enlarge() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("viu/zoom");
+    let mut rt = viewer(80, 60);
+    rt.state.mode_path = Some(path.clone());
+    assert_eq!(bounds(&mut rt), [160.0, 90.0, 80.0, 60.0]);
+    rt.set_viewport((400.0, 240.0), 2.0);
+    assert_eq!(bounds(&mut rt), [180.0, 105.0, 40.0, 30.0]);
+
+    rt.click_by_role("button", "Fit image to window");
+    assert_eq!(bounds(&mut rt), [40.0, 0.0, 320.0, 240.0]);
+    let gallery = Gallery::open(Path::new("tests/fixtures")).unwrap();
+    assert_eq!(Viewer::new(gallery, Some(path.clone())).mode, ZoomMode::Fit);
+    press(&mut rt, Key::Text("+".into()));
+    show(&mut rt, Pixels::from_rgba(20, 20, vec![255; 20 * 20 * 4]));
+    assert_eq!(bounds(&mut rt), [80.0, 0.0, 240.0, 240.0]);
+
+    rt.click_by_role("button", "Use automatic zoom");
+    assert_eq!(bounds(&mut rt), [195.0, 115.0, 10.0, 10.0]);
+    assert_eq!(fs::read_to_string(path).unwrap(), "Auto");
 }
 
 #[test]
@@ -386,6 +409,7 @@ fn svg_fits_fractional_viewbox_and_renders_at_display_resolution() {
     let path = dir.path().join("small.svg");
     fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2.5 1.25"><rect width="1.25" height="1.25" fill="red"/></svg>"#).unwrap();
     let mut rt = open_image(&path);
+    rt.click_by_role("button", "Fit image to window");
     assert_eq!(bounds(&mut rt), [0.0, 20.0, 400.0, 200.0]);
     wait_for_svg(&mut rt, (400, 200));
     let frame = rt.capture_subtree_pixels("image").unwrap();
@@ -421,6 +445,7 @@ fn wait_for_svg(rt: &mut Runtime<Viewer>, expected: (u32, u32)) {
 #[test]
 fn svg_icon_renders_at_window_size_even_with_small_intrinsic_dimensions() {
     let mut rt = open_image(Path::new("icon.svg"));
+    rt.click_by_role("button", "Fit image to window");
     rt.set_viewport((2000.0, 1250.0), 1.0);
     wait_for_svg(&mut rt, (1250, 1250));
     assert_eq!(bounds(&mut rt), [375.0, 0.0, 1250.0, 1250.0]);
