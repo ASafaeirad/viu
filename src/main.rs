@@ -6,9 +6,9 @@ mod tests;
 mod thumbs;
 mod ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use viu_core::{ZoomMode, zoom_path};
+use viu_core::{Prepared, ZoomMode, zoom_path};
 
 use images::Gallery;
 use rune::{AppSpec, FileDialogOptions, FileDialogs, Key, KeyEvent, Latest, Pixels, Tx, WakeKey};
@@ -27,6 +27,15 @@ struct Loaded {
 }
 
 impl Loaded {
+    fn load(path: &Path, prepared: Option<Prepared<Self>>) -> Decoded {
+        if let Some(item) = prepared.filter(|item| item.matches(path)) {
+            return Ok(item.value);
+        }
+        images::decode(path)
+            .map(Self::new)
+            .map_err(|error| error.to_string())
+    }
+
     fn new(image: images::Image) -> Self {
         let thumb = images::thumbnail(&image.pixels);
         let backdrop = thumb.as_ref().and_then(|thumb| {
@@ -61,6 +70,7 @@ struct Viewer {
     deletion: Option<DeleteDialog>,
     gallery: Gallery,
     loader: Latest<Decoded>,
+    direction: isize,
     svg_render: Latest<Option<Pixels>>,
     /// The image on screen. It stays until the selected one has decoded.
     shown: Option<Shown>,
@@ -88,6 +98,7 @@ impl Viewer {
             gallery,
             deletion: None,
             loader: Latest::default(),
+            direction: 1,
             svg_render: Latest::default(),
             shown: None,
             thumbs: Thumbs::default(),
@@ -115,15 +126,16 @@ impl Viewer {
     }
 
     fn load(&mut self) {
+        let prepared = self.thumbs.take_prepared();
         self.loader
-            .request(self.gallery.current().to_owned(), |path| {
-                let image = images::decode(&path).map_err(|error| error.to_string())?;
-                Ok(Loaded::new(image))
+            .request(self.gallery.current().to_owned(), move |path| {
+                Loaded::load(&path, prepared)
             });
     }
 
     fn receive(&mut self, decoded: Decoded, tx: &mut Tx) {
         let index = self.gallery.index();
+        self.thumbs.prepare(&self.gallery, self.direction);
         self.svg_render.cancel();
         let (image, backdrop) = match decoded {
             Ok(loaded) => {
@@ -155,6 +167,16 @@ impl Viewer {
         self.peek = None;
         self.strip_scroll = 0.0;
         if index != self.gallery.index() {
+            // The foreground decode normally supplies its own thumbnail.
+            // If we supersede it, let the filmstrip finish that cell.
+            if self.loader.is_busy() {
+                self.thumbs.request(&self.gallery, self.gallery.index());
+            }
+            self.direction = if index == self.gallery.neighbor(-1) {
+                -1
+            } else {
+                1
+            };
             self.gallery.select(index);
             tx.set_title(self.title());
             self.load();
@@ -311,14 +333,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let gallery = Gallery::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     viu_core::register_image_decoding_hook();
-    let viewer = Viewer::new(gallery, zoom_path());
+    // Overlap decoding with window and renderer setup.
+    let mut viewer = Viewer::new(gallery, zoom_path());
+    viewer.load();
     AppSpec {
         min_size: Some((400.0, 240.0)),
         setup: Some(|viewer: &mut Viewer, waker| {
             viewer.loader.set_waker(waker.clone());
+            if viewer.loader.has_ready() {
+                waker();
+            }
             viewer.svg_render.set_waker(waker.clone());
             viewer.thumbs.start(waker);
-            viewer.load();
         }),
         poll: Some(Viewer::poll),
         ..AppSpec::without_init(viewer.title(), INITIAL_SIZE, ui::view)

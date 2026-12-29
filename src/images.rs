@@ -19,22 +19,58 @@ pub fn thumbnail(image: &Pixels) -> Option<Pixels> {
     })
 }
 
+pub fn filmstrip(path: &Path) -> Option<Pixels> {
+    match viu_core::decode_thumbnail(path).ok()? {
+        Some(data) => Some(pixels(data)),
+        None => thumbnail(&decode_gif(path).ok()?),
+    }
+}
+
 pub fn render_svg(tree: &Tree, size: (u32, u32)) -> Option<Pixels> {
     viu_core::render_svg(tree, size).map(pixels)
 }
 
 pub struct Image {
     pub pixels: Pixels,
+    overview: Option<Pixels>,
     pub svg: Option<Arc<Tree>>,
 }
 
 impl From<Pixels> for Image {
     fn from(pixels: Pixels) -> Self {
-        Self { pixels, svg: None }
+        Self {
+            pixels,
+            overview: None,
+            svg: None,
+        }
     }
 }
 
 impl Image {
+    pub fn from_raster(data: image::RgbaImage) -> Self {
+        let overview = if data.pixels().all(|p| p[3] == 255) {
+            viu_core::overview(&data).map(pixels)
+        } else {
+            None
+        };
+        Self {
+            pixels: pixels(data),
+            overview,
+            svg: None,
+        }
+    }
+
+    /// Keep the full resolution on high-DPI displays and when zoomed in.
+    pub fn pixels_at(&self, width: f32, height: f32) -> &Pixels {
+        self.overview
+            .as_ref()
+            .filter(|preview| {
+                let (w, h) = preview.size();
+                width <= w as f32 && height <= h as f32
+            })
+            .unwrap_or(&self.pixels)
+    }
+
     pub fn dimensions(&self) -> (f32, f32) {
         if let Some(tree) = &self.svg {
             return (tree.size().width(), tree.size().height());
@@ -47,9 +83,10 @@ impl Image {
 pub fn decode(path: &Path) -> Result<Image, Box<dyn std::error::Error>> {
     match viu_core::decode(path)? {
         Decoded::Gif => decode_gif(path).map(Image::from),
-        Decoded::Raster(data) => Ok(pixels(data).into()),
+        Decoded::Raster(data) => Ok(Image::from_raster(data)),
         Decoded::Svg { preview, tree } => Ok(Image {
             pixels: pixels(preview),
+            overview: None,
             svg: Some(tree),
         }),
     }

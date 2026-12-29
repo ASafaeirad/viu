@@ -91,9 +91,8 @@ pub fn load(path: &Path) -> Result<(Photo, Option<Texture>), Box<dyn Error>> {
     Ok(prepare(frames, svg))
 }
 
-pub fn prefetch(path: &Path, max_bytes: u64) -> Option<(Photo, Option<Texture>)> {
-    let data = viu_core::prefetch(path, max_bytes)?;
-    Some(prepare(vec![Frame::new(data)], None))
+pub fn prepare_still(data: RgbaImage) -> (Photo, Option<Texture>) {
+    prepare(vec![Frame::new(data)], None)
 }
 
 fn prepare(frames: Vec<Frame>, svg: Option<Arc<Tree>>) -> (Photo, Option<Texture>) {
@@ -103,17 +102,11 @@ fn prepare(frames: Vec<Frame>, svg: Option<Arc<Tree>>) -> (Photo, Option<Texture
         None => (data.width() as f32, data.height() as f32),
     };
     let opaque = frames.len() == 1 && svg.is_none() && data.pixels().all(|pixel| pixel[3] == 255);
-    // A reduced level for zoomed-out views limits upload bandwidth and
-    // averages high-frequency detail before the GPU's bilinear sampling.
-    let longest = data.width().max(data.height());
-    let overview = (opaque && longest > 1024).then(|| {
-        let factor = longest.div_ceil(2048).max(2);
-        still(image::imageops::thumbnail(
-            data,
-            data.width().div_ceil(factor),
-            data.height().div_ceil(factor),
-        ))
-    });
+    let overview = if opaque {
+        viu_core::overview(data).map(still)
+    } else {
+        None
+    };
     let thumb = small(data);
     let backdrop = thumb
         .as_ref()
@@ -182,7 +175,7 @@ mod tests {
         assert_eq!(photo.image.frame_count(), 2);
         assert!(!photo.opaque);
         assert!(photo.overview.is_none());
-        assert!(prefetch(&path, 1024 * 1024).is_none());
+        assert!(viu_core::prefetch(&path, 1024 * 1024).is_none());
         assert_eq!(photo.image.delay(1), Delay::from_numer_denom_ms(120, 1));
         assert_eq!(&photo.image.as_bytes(1).unwrap()[..4], &[255, 0, 0, 255]);
         assert_eq!(preview.unwrap().frame_count(), 1);

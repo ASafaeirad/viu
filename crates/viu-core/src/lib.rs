@@ -6,7 +6,8 @@ mod zoom;
 use gallery::extension;
 pub use gallery::{EXTENSIONS, Gallery};
 use std::fs;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use image::RgbaImage;
@@ -36,14 +37,33 @@ pub fn blurred_backdrop(w: u32, h: u32, rgba: &[u8], size: (f32, f32)) -> Option
 
 /// Cover a filmstrip cell at 2× without making panoramas arbitrarily wide.
 pub fn thumbnail(width: u32, height: u32, rgba: &[u8]) -> Option<RgbaImage> {
+    let source = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, rgba)?;
+    let (w, h) = thumbnail_size(width, height);
+    Some(imageops::thumbnail(&source, w, h))
+}
+
+fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
     const COVER: f32 = 88.0;
     const LONGEST: f32 = 512.0;
-    let source = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, rgba)?;
     let (w, h) = (width as f32, height as f32);
     let scale = (COVER / w.min(h)).min(LONGEST / w.max(h)).min(1.0);
     let side = |length: f32| ((length * scale).round() as u32).max(1);
-    let small = imageops::thumbnail(&source, side(w), side(h));
-    Some(small)
+    (side(w), side(h))
+}
+
+/// A smaller upload for large opaque stills. Both viewers keep the original
+/// for displays and zoom levels that need more physical pixels.
+pub fn overview(data: &RgbaImage) -> Option<RgbaImage> {
+    let longest = data.width().max(data.height());
+    if longest <= 1024 {
+        return None;
+    }
+    let factor = longest.div_ceil(2048).max(2);
+    Some(imageops::thumbnail(
+        data,
+        data.width().div_ceil(factor),
+        data.height().div_ceil(factor),
+    ))
 }
 
 /// Animated frames are handled by each renderer's playback implementation.
@@ -54,6 +74,32 @@ pub enum Decoded {
 }
 
 pub fn decode(path: &Path) -> Result<Decoded, Box<dyn std::error::Error>> {
+    decode_with(path, DynamicImage::into_rgba8)
+}
+
+/// Resize RGB photos before expanding to RGBA. A filmstrip cell should
+/// not need a second full-resolution buffer. GIFs still use the app decoder.
+pub fn decode_thumbnail(path: &Path) -> Result<Option<RgbaImage>, Box<dyn std::error::Error>> {
+    let small = |image: DynamicImage| {
+        let (w, h) = thumbnail_size(image.width(), image.height());
+        match image {
+            DynamicImage::ImageRgb8(rgb) => {
+                DynamicImage::ImageRgb8(imageops::thumbnail(&rgb, w, h)).into_rgba8()
+            }
+            other => imageops::thumbnail(&other.into_rgba8(), w, h),
+        }
+    };
+    Ok(match decode_with(path, small)? {
+        Decoded::Gif => None,
+        Decoded::Raster(data) => Some(data),
+        Decoded::Svg { preview, .. } => Some(small(DynamicImage::ImageRgba8(preview))),
+    })
+}
+
+fn decode_with(
+    path: &Path,
+    raster: fn(DynamicImage) -> RgbaImage,
+) -> Result<Decoded, Box<dyn std::error::Error>> {
     let ext = extension(path);
     if matches!(ext.as_str(), "svg" | "svgz") {
         return decode_svg(path);
@@ -65,10 +111,11 @@ pub fn decode(path: &Path) -> Result<Decoded, Box<dyn std::error::Error>> {
         return Ok(Decoded::Gif);
     }
     if format == Some(ImageFormat::Avif) || matches!(ext.as_str(), "heic" | "heif") {
-        return decode_heif(reader.into_inner()).map(Decoded::Raster);
+        return decode_heif(reader.into_inner())
+            .map(|data| Decoded::Raster(raster(DynamicImage::ImageRgba8(data))));
     }
 
-    decode_raster(reader, Limits::default()).map(Decoded::Raster)
+    decode_raster(reader, Limits::default()).map(|image| Decoded::Raster(raster(image)))
 }
 
 /// Decode common stills within a smaller budget for speculative reads.
@@ -83,13 +130,44 @@ pub fn prefetch(path: &Path, max_bytes: u64) -> Option<RgbaImage> {
     }
     let mut limits = Limits::default();
     limits.max_alloc = Some(max_bytes);
-    decode_raster(reader, limits).ok()
+    decode_raster(reader, limits)
+        .ok()
+        .map(DynamicImage::into_rgba8)
+}
+
+/// One adjacent still, including the renderer's display and filmstrip data.
+pub struct Prepared<T> {
+    path: PathBuf,
+    metadata: fs::Metadata,
+    pub value: T,
+}
+
+impl<T> Prepared<T> {
+    pub fn new(path: PathBuf, prepare: impl FnOnce(RgbaImage) -> T) -> Option<Self> {
+        const LIMIT: u64 = 32 * 1024 * 1024;
+        let metadata = fs::metadata(&path).ok()?;
+        if !metadata.is_file() || metadata.len() > LIMIT {
+            return None;
+        }
+        let value = prepare(prefetch(&path, LIMIT)?);
+        Some(Self {
+            path,
+            metadata,
+            value,
+        })
+    }
+
+    pub fn matches(&self, path: &Path) -> bool {
+        let stamp = |m: &fs::Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
+        self.path == path
+            && fs::metadata(path).is_ok_and(|now| stamp(&now) == stamp(&self.metadata))
+    }
 }
 
 fn decode_raster(
     mut reader: ImageReader<std::io::BufReader<fs::File>>,
     limits: Limits,
-) -> Result<RgbaImage, Box<dyn std::error::Error>> {
+) -> Result<DynamicImage, Box<dyn std::error::Error>> {
     let format = reader.format();
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder()?;
@@ -105,7 +183,7 @@ fn decode_raster(
         image.set_transfer_function(CicpTransferCharacteristics::Linear);
         image.apply_color_space(Cicp::SRGB, Default::default())?;
     }
-    Ok(image.into_rgba8())
+    Ok(image)
 }
 
 fn decode_heif(

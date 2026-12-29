@@ -18,6 +18,8 @@ The [29 December 2026 results](results/2026-12-29-eed8cee-xvfb.json) cover three
 
 The [GPUI CE prefetch results](results/2026-12-29-gpui-prefetch-xvfb.json) use the same hardware, settings and workload. Median GPUI CE navigation through the sequential gallery took 45.6 ms on first visits and 48.0 ms on repeats, including the blur. The baseline took 95.1 ms and 95.8 ms respectively. The p95 zoom interval increased from 70.4 to 77.0 ms.
 
+The [Rune prefetch results](results/2026-12-29-rune-prefetch-xvfb.json) use the same setup. Rune started in 93.2 ms. Median time to the first visible change was 109.8 ms on first visits and 109.6 ms on repeats. The photo and blur settled in 333.3 ms and 330.3 ms respectively. Compared with Rune in the preceding report, peak VRAM fell from 74.9 to 60.9 MiB and idle RAM increased from 190.4 to 195.3 MiB.
+
 ## Reading the results
 
 The terminal shows median, p95 and p99. The JSON file includes sample counts, per-launch values, per-image timings, motion input and change timestamps in milliseconds, settings and host information. Use `--output` to preserve multiple runs. By default the next successful run replaces `target/benchmarks/latest.json`.
@@ -35,9 +37,11 @@ The terminal shows median, p95 and p99. The JSON file includes sample counts, pe
 
 Each launch opens image zero, advances once through the other images, wraps to zero, waits for the toolbar to hide and then repeats the same sequence in the same process. Startup and the wrap are excluded from both navigation distributions. Each pass contributes `--images` minus one samples per launch. The default is eight images, and the count must be even.
 
-A first visit means the first full-size selection. Filmstrip thumbnails may already exist, and generated files are likely in the OS page cache. Neither pass flushes caches. Rune builds the backdrop on selection and cross-fades between images. GPUI CE prepares one adjacent photo, thumbnail and backdrop in the current browsing direction. It checks the file metadata again before reuse. This can speed up both passes because each pass browses in order. The results include foreground work and transitions. They do not isolate decoder speed or predict latency for random jumps.
+A first visit means the first full-size selection. Filmstrip thumbnails may already exist, and generated files are likely in the OS page cache. Neither pass flushes caches. Both viewers prepare one adjacent photo, thumbnail and backdrop in the current browsing direction and check file metadata before reuse. Both passes can benefit because they browse in order. Random jumps and direction changes can still require a foreground decode.
 
-GPUI CE limits speculative reads to JPEG, PNG and WebP files with at most 32 MiB each of encoded data and decoded pixels. Larger images still open normally on selection. For large opaque stills, the viewer can upload a reduced texture when it has enough pixels to cover the displayed image. Zooming in uses the full-resolution image already in memory.
+Rune uses the filmstrip worker for prefetching. Its 280 ms cross-fade is included in the observed timings. The outgoing layer now eases out from the start, so the first visible change reflects both loading and animation. GPUI CE switches images without a cross-fade.
+
+Both viewers limit speculative reads to JPEG, PNG and WebP files with at most 32 MiB each of encoded data and decoded pixels. Larger images still open normally on selection. For large opaque stills, the viewers can upload a reduced texture when it has enough pixels to cover the displayed image. Zooming in uses the full-resolution image already in memory.
 
 The 1600 × 1600 opaque images alternate warm and cool colours, with texture for detecting movement. One X11 read samples the centre of the photo and a point in the side margin. Navigation starts counting visible change at 12 levels of difference in any RGB channel. The runner checks the new photo and backdrop colours for 350 ms, then finds the earliest sample from which both stay within eight levels of their final values. This excludes the verification wait from reported latency. Missing images, missing backdrops and motion with fewer than three changes fail the run.
 

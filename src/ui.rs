@@ -166,8 +166,9 @@ fn thumb(viewer: &Viewer, index: usize, visible: bool) -> El {
         .cursor(Cursor::Pointer)
         .hover_group()
         .on_mount(move |s: &mut Viewer, _| {
-            let path = s.gallery.path(index).to_owned();
-            s.thumbs.request(id, path);
+            if index != s.gallery.index() {
+                s.thumbs.request(&s.gallery, index);
+            }
         })
         .on_hover_change(move |s: &mut Viewer, inside, _| {
             if inside {
@@ -352,10 +353,12 @@ fn bar(viewer: &Viewer, window: f32) -> El {
 
 /// Cross-fades one image into the next.
 fn cross_fade(layer: El) -> El {
-    layer.transition(Transition::opacity()).transition_motion(
-        Curve::tween(0.28, Easing::EASE_OUT),
-        Curve::tween(0.28, Easing::EASE_IN),
-    )
+    // The exiting layer covers the new one. Ease it out from the first
+    // frame so the new photo and backdrop become visible together.
+    let fade = Curve::tween(0.28, Easing::EASE_OUT);
+    layer
+        .transition(Transition::opacity())
+        .transition_motion(fade, fade)
 }
 
 fn backdrop(shown: &Shown, pixels: &Pixels) -> El {
@@ -470,8 +473,8 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
                 if viewer.zoom.factor > MIN_ZOOM && (w > window.0 || h > window.1) {
                     cursor = Cursor::Grab;
                 }
+                let scale = cx.env().scale;
                 if let Some(tree) = &image.svg {
-                    let scale = cx.env().scale;
                     let target = images::svg_target(w * scale, h * scale);
                     let tree = tree.clone();
                     viewer
@@ -481,7 +484,7 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
                 stage = gestures(stage, frame).child(photo(
                     viewer,
                     shown,
-                    &image.pixels,
+                    image.pixels_at(w * scale, h * scale),
                     frame,
                     shown.backdrop.is_some(),
                 ));

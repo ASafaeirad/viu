@@ -1,13 +1,6 @@
 //! Reuse decoder threads so large temporary buffers don't accumulate in
 //! allocator arenas across GPUI's thread pool.
-use std::{
-    fs::{self, Metadata},
-    os::unix::fs::MetadataExt,
-    panic,
-    path::{Path, PathBuf},
-    sync::mpsc,
-    thread,
-};
+use std::{panic, path::PathBuf, sync::mpsc, thread};
 
 use futures_channel::oneshot;
 use viu_core::Gallery;
@@ -70,35 +63,10 @@ impl Loader {
     }
 }
 
-struct Prepared {
-    path: PathBuf,
-    metadata: Metadata,
-    photo: Photo,
-    thumb: Option<Texture>,
-}
+type Prepared = viu_core::Prepared<(Photo, Option<Texture>)>;
 
-impl Prepared {
-    fn new(path: PathBuf) -> Option<Self> {
-        // Avoid speculative decoding of animations, vectors and large images.
-        const LIMIT: u64 = 32 * 1024 * 1024;
-        let metadata = fs::metadata(&path).ok()?;
-        if !metadata.is_file() || metadata.len() > LIMIT {
-            return None;
-        }
-        let (photo, thumb) = photo::prefetch(&path, LIMIT)?;
-        Some(Self {
-            path,
-            metadata,
-            photo,
-            thumb,
-        })
-    }
-
-    fn matches(&self, path: &Path) -> bool {
-        let stamp = |m: &Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
-        self.path == path
-            && fs::metadata(path).is_ok_and(|now| stamp(&now) == stamp(&self.metadata))
-    }
+fn prefetch(path: PathBuf) -> Option<Prepared> {
+    Prepared::new(path, photo::prepare_still)
 }
 
 fn process(request: Request, ahead: &mut Option<Prepared>, thumbs: &mpsc::Sender<Thumbnail>) {
@@ -108,14 +76,14 @@ fn process(request: Request, ahead: &mut Option<Prepared>, thumbs: &mpsc::Sender
                 return;
             }
             let result = match ahead.take().filter(|item| item.matches(&path)) {
-                Some(item) => Ok((item.photo, item.thumb)),
+                Some(item) => Ok(item.value),
                 None => {
                     panic::catch_unwind(|| photo::load(&path).map_err(|error| error.to_string()))
                         .unwrap_or_else(|_| Err("Image decoder failed".into()))
                 }
             };
             if reply.send(result).is_ok() {
-                *ahead = panic::catch_unwind(|| next.and_then(Prepared::new)).unwrap_or_default();
+                *ahead = panic::catch_unwind(|| next.and_then(prefetch)).unwrap_or_default();
             }
         }
         Request::Thumbnail((path, reply)) => {
@@ -123,7 +91,7 @@ fn process(request: Request, ahead: &mut Option<Prepared>, thumbs: &mpsc::Sender
                 return;
             }
             if let Some(item) = ahead.as_ref().filter(|item| item.matches(&path)) {
-                let _ = reply.send(item.thumb.clone());
+                let _ = reply.send(item.value.1.clone());
             } else {
                 let _ = thumbs.send((path, reply));
             }
@@ -135,7 +103,7 @@ fn process(request: Request, ahead: &mut Option<Prepared>, thumbs: &mpsc::Sender
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
-    use std::sync::Arc;
+    use std::{fs, path::Path, sync::Arc};
 
     fn fixture(path: &Path, red: u8) {
         RgbaImage::from_pixel(32, 16, Rgba([red, 20, 70, 255]))
@@ -167,8 +135,8 @@ mod tests {
         let mut ahead = None;
         show(&a, Some(&b), &mut ahead).unwrap();
         let cached = ahead.as_ref().unwrap();
-        let image = cached.photo.image.clone();
-        let blur = cached.photo.backdrop.clone().unwrap();
+        let image = cached.value.0.image.clone();
+        let blur = cached.value.0.backdrop.clone().unwrap();
         let (reply, mut rx) = oneshot::channel();
         process(
             Request::Thumbnail((b.clone(), reply)),
@@ -189,12 +157,12 @@ mod tests {
         let path = dir.path().join("photo.png");
         let new = dir.path().join("replacement.png");
         fixture(&path, 10);
-        let mut ahead = Prepared::new(path.clone());
+        let mut ahead = prefetch(path.clone());
         fixture(&new, 200);
         fs::rename(new, &path).unwrap();
         let (photo, _) = show(&path, None, &mut ahead).unwrap();
         assert_eq!(photo.image.as_bytes(0).unwrap()[2], 200);
-        let mut ahead = Prepared::new(path.clone());
+        let mut ahead = prefetch(path.clone());
         fs::remove_file(&path).unwrap();
         assert!(show(&path, None, &mut ahead).is_err());
     }
@@ -204,7 +172,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("photo.png");
         fixture(&path, 40);
-        let mut ahead = Prepared::new(path.clone());
+        let mut ahead = prefetch(path.clone());
         let (reply, rx) = oneshot::channel();
         drop(rx);
         process(
@@ -224,7 +192,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("photo.png");
         fixture(&path, 10);
-        assert!(photo::prefetch(&path, 100).is_none());
+        assert!(viu_core::prefetch(&path, 100).is_none());
         assert!(photo::load(&path).is_ok());
     }
 }
