@@ -27,7 +27,7 @@ fn gallery_starts_at_selected_file_and_wraps_in_natural_order() {
 
 #[test]
 fn modern_formats_preserve_brightness_and_row_alignment() {
-    jxl_oxide::integration::register_image_decoding_hook();
+    viu_core::register_image_decoding_hook();
     // Solid #de7b47 swatches. AVIF and HEIC use 12-bit samples and padded rows.
     for ext in ["avif", "heic", "jxl", "webp"] {
         let path = Path::new("tests/fixtures").join(format!("swatch.{ext}"));

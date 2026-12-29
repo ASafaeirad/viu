@@ -6,9 +6,9 @@ mod tests;
 mod thumbs;
 mod ui;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
-use std::{env, fs};
+use viu_core::{ZoomMode, zoom_path};
 
 use images::Gallery;
 use rune::{AppSpec, FileDialogOptions, FileDialogs, Key, KeyEvent, Latest, Pixels, Tx, WakeKey};
@@ -50,40 +50,6 @@ struct Shown {
     index: usize,
     image: Result<images::Image, String>,
     backdrop: Option<Pixels>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ZoomMode {
-    Auto,
-    Fit,
-}
-
-fn zoom_path() -> Option<PathBuf> {
-    let state = env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env::home_dir().map(|home| home.join(".local/state")))?;
-    Some(state.join("viu/zoom"))
-}
-
-impl ZoomMode {
-    fn load(path: Option<&Path>) -> Self {
-        match path
-            .and_then(|path| fs::read_to_string(path).ok())
-            .as_deref()
-            .map(str::trim)
-        {
-            Some("Fit") => Self::Fit,
-            _ => Self::Auto,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "Auto",
-            Self::Fit => "Fit",
-        }
-    }
 }
 
 enum DeleteDialog {
@@ -141,17 +107,7 @@ impl Viewer {
 
     fn toggle_mode(&mut self) {
         self.zoom = ui::Zoom::default();
-        self.mode = match self.mode {
-            ZoomMode::Auto => ZoomMode::Fit,
-            ZoomMode::Fit => ZoomMode::Auto,
-        };
-        if let Some(path) = &self.mode_path
-            && let Some(parent) = path.parent()
-            && let Err(error) =
-                fs::create_dir_all(parent).and_then(|_| fs::write(path, self.mode.label()))
-        {
-            eprintln!("viu: {}: {error}", path.display());
-        }
+        self.mode.toggle(self.mode_path.as_deref());
     }
 
     fn title(&self) -> String {
@@ -354,7 +310,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let gallery = Gallery::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    jxl_oxide::integration::register_image_decoding_hook();
+    viu_core::register_image_decoding_hook();
     let viewer = Viewer::new(gallery, zoom_path());
     AppSpec {
         min_size: Some((400.0, 240.0)),

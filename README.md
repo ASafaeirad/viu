@@ -8,13 +8,24 @@
   <img src="docs/viu.png" alt="Viu showing a poster against a blurred background, with thumbnails and zoom controls along the bottom">
 </p>
 
+## Choose a viewer
+
+This Cargo workspace builds two Linux apps. The original Rune app (`viu`) remains the default at the repository root. The [GPUI CE](https://github.com/gpui-ce/gpui-ce) app (`viu-gpui`) lives in `apps/viu-gpui`. Both use `crates/viu-core` for gallery order, image decoding, thumbnails and zoom. They share the saved Auto/Fit preference.
+
+```sh
+cargo run --locked -p viu -- ~/Pictures
+cargo run --locked -p viu-gpui -- ~/Pictures
+```
+
+Pass a file or directory, or omit the path to use the desktop file picker. Use the arrow keys to browse, scroll to zoom, drag to pan, and double-click to switch between the starting size and 2× zoom. Press `F` for Auto/Fit, `0` to reset zoom, `Delete` to ask before permanently deleting the current image, and `Q` or Escape to quit.
+
 ## Supported formats
 
 - JPEG (JPG, JFIF, JPE), PNG, APNG, GIF, WebP, AVIF, HEIF, HEIC, JPEG XL (JXL)
 - SVG, SVGZ, BMP, ICO, TIFF (TIF), TGA, QOI, DDS, HDR, OpenEXR (EXR)
 - PBM, PGM, PPM, PNM, PAM, farbfeld (FF)
 
-Animated GIFs play automatically. Other animations show only the first frame.
+Animated GIFs play automatically. GPUI CE keeps the decoded frames in memory, so the GPUI viewer shows the first frame when an animation exceeds 256 MiB of decoded pixels. A single GIF frame must fit within that limit. Other animated formats show only the first frame.
 
 ## Development prerequisites
 
@@ -43,6 +54,18 @@ Run Viu without installing it. Pass a file or folder, or leave out the path to o
 ```
 
 The file picker uses the XDG desktop portal. For AVIF and HEIC, libheif needs AV1 and HEVC decoders, respectively.
+
+## GPUI CE build
+
+The GPUI viewer supports Wayland and X11 and needs a working graphics driver. Build it separately or test both apps and the shared crate together.
+
+```sh
+cargo build --release --locked -p viu-gpui
+./target/release/viu-gpui ~/Pictures
+cargo test --workspace --locked
+```
+
+To keep both commands available, install the GPUI binary with `install -Dm755 target/release/viu-gpui ~/.local/bin/viu-gpui`. This leaves file associations unchanged.
 
 ## Local install
 
