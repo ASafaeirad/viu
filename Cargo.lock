@@ -2050,13 +2050,21 @@ version = "0.1.0"
 dependencies = [
  "gif",
  "image",
+ "pollster",
+ "rune",
+ "tempfile",
+ "viu-core",
+]
+
+[[package]]
+name = "viu-core"
+version = "0.1.0"
+dependencies = [
+ "image",
  "jxl-oxide",
  "libheif-rs",
  "natord",
- "pollster",
  "resvg",
- "rune",
- "tempfile",
 ]
 
 [[package]]

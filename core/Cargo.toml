@@ -1,0 +1,15 @@
+[package]
+name = "viu-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = [
+    "bmp", "dds", "exr", "ff", "hdr", "ico", "jpeg", "png", "pnm",
+    "qoi", "tga", "tiff", "webp",
+] }
+jxl-oxide = { version = "0.12.6", features = ["image"] }
+libheif-rs = { version = "3.1", default-features = false, features = ["v1_17"] }
+natord = "1.0"
+resvg = "0.51"
