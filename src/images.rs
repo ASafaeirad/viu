@@ -1,0 +1,163 @@
+use std::borrow::Cow;
+use std::fs;
+use std::path::{self, Path, PathBuf};
+
+use image::metadata::{Cicp, CicpTransferCharacteristics, Orientation};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use libheif_rs::{ColorSpace, DecodingOptions, HeifContext, LibHeif, RgbChroma, StreamReader};
+use resvg::{tiny_skia, usvg};
+use rune::Pixels;
+
+pub const EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "jfif", "jpe", "png", "apng", "gif", "webp", "avif", "heif", "heic", "jxl",
+    "svg", "svgz", "bmp", "ico", "tiff", "tif", "tga", "qoi", "dds", "hdr", "exr", "pbm", "pgm",
+    "ppm", "pnm", "pam", "ff",
+];
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn filename(path: &Path) -> Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
+}
+
+pub struct Gallery {
+    files: Vec<PathBuf>,
+    index: usize,
+}
+
+impl Gallery {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let path = path::absolute(path)?;
+        let selected = fs::metadata(&path)?.is_file();
+        let dir = if selected {
+            path.parent().unwrap()
+        } else {
+            &path
+        };
+
+        let mut files = Vec::new();
+        match fs::read_dir(dir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let file = entry.path();
+                    if file != path
+                        && EXTENSIONS.contains(&extension(&file).as_str())
+                        && file.is_file()
+                    {
+                        files.push(file);
+                    }
+                }
+            }
+            // A readable file can live in a directory we cannot list.
+            Err(_) if selected => {}
+            Err(error) => return Err(error),
+        }
+        if selected {
+            files.push(path.clone());
+        }
+        if files.is_empty() {
+            return Err(std::io::Error::other("no supported images in this folder"));
+        }
+
+        files.sort_by(|a, b| {
+            natord::compare_ignore_case(&filename(a), &filename(b)).then_with(|| a.cmp(b))
+        });
+        let index = files.iter().position(|file| file == &path).unwrap_or(0);
+        Ok(Self { files, index })
+    }
+
+    pub fn current(&self) -> &Path {
+        &self.files[self.index]
+    }
+
+    pub fn filename(&self) -> Cow<'_, str> {
+        filename(self.current())
+    }
+
+    pub fn position(&self) -> (usize, usize) {
+        (self.index + 1, self.files.len())
+    }
+
+    pub fn step(&mut self, direction: isize) {
+        self.index =
+            (self.index as isize + direction).rem_euclid(self.files.len() as isize) as usize;
+    }
+}
+
+pub fn decode(path: &Path) -> Result<Pixels, Box<dyn std::error::Error>> {
+    let ext = extension(path);
+    if matches!(ext.as_str(), "svg" | "svgz") {
+        return decode_svg(path);
+    }
+
+    let reader = ImageReader::open(path)?.with_guessed_format()?;
+    let format = reader.format();
+    if format == Some(ImageFormat::Avif) || matches!(ext.as_str(), "heic" | "heif") {
+        return decode_heif(reader.into_inner());
+    }
+
+    let mut decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    Limits::default().reserve_buffer(width, height, ColorType::Rgba8)?;
+    Limits::default().reserve(decoder.total_bytes())?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    if format == Some(ImageFormat::Hdr) {
+        image.set_transfer_function(CicpTransferCharacteristics::Linear);
+        image.apply_color_space(Cicp::SRGB, Default::default())?;
+    }
+    let rgba = image.into_rgba8();
+    Ok(Pixels::from_rgba(
+        rgba.width(),
+        rgba.height(),
+        rgba.into_raw(),
+    ))
+}
+
+fn decode_heif(file: std::io::BufReader<fs::File>) -> Result<Pixels, Box<dyn std::error::Error>> {
+    let heif = LibHeif::new();
+    let size = file.get_ref().metadata()?.len();
+    let context = HeifContext::read_from_reader(Box::new(StreamReader::new(file, size)))?;
+    let handle = context.primary_image_handle()?;
+    Limits::default().reserve_buffer(handle.width(), handle.height(), ColorType::Rgba8)?;
+
+    // Let libheif scale 10- and 12-bit samples to the full 8-bit display range.
+    let mut options = DecodingOptions::new().ok_or("cannot allocate HEIF decoder options")?;
+    options.set_convert_hdr_to_8bit(true);
+    let image = heif.decode(&handle, ColorSpace::Rgb(RgbChroma::Rgba), Some(options))?;
+    let plane = image
+        .planes()
+        .interleaved
+        .ok_or("missing HEIF color plane")?;
+    let row_len = plane.width as usize * 4;
+    let mut rgba = Vec::with_capacity(row_len * plane.height as usize);
+    for row in plane.data.chunks_exact(plane.stride) {
+        rgba.extend_from_slice(&row[..row_len]);
+    }
+    Ok(Pixels::from_rgba(plane.width, plane.height, rgba))
+}
+
+fn decode_svg(path: &Path) -> Result<Pixels, Box<dyn std::error::Error>> {
+    let fonts = usvg::FontdbResolver::system();
+    let resolvers = usvg::Resolvers {
+        font: &fonts,
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_data(&fs::read(path)?, &usvg::Options::default(), &resolvers)?;
+    let size = tree.size().to_int_size();
+    let (width, height) = (size.width(), size.height());
+    Limits::default().reserve_buffer(width, height, ColorType::Rgba8)?;
+    let mut canvas = tiny_skia::Pixmap::new(width, height).ok_or("invalid SVG size")?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut canvas.as_mut(),
+    );
+    Ok(Pixels::from_rgba(width, height, canvas.take_demultiplied()))
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Viu
+GenericName=Image Viewer
+Exec=viu %f
+Icon=image-x-generic
+Terminal=false
+StartupWMClass=viu
+Categories=Graphics;Viewer;
+MimeType=image/jpeg;image/png;image/apng;image/gif;image/webp;image/avif;image/heif;image/heic;image/jxl;image/svg+xml;image/svg+xml-compressed;image/bmp;image/vnd.microsoft.icon;image/tiff;image/x-tga;image/qoi;image/vnd.ms-dds;image/vnd.radiance;image/x-hdr;image/x-exr;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/x-portable-anymap;image/x-farbfeld;
