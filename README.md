@@ -1,45 +1,63 @@
-# Viu
+<p align="center">
+  <img src="icon.svg" width="88" height="88" alt="">
+</p>
+<h1 align="center">Viu</h1>
+<p align="center">A simple image viewer for Linux.</p>
 
-A small Linux image viewer built with Rust and [Rune](https://github.com/anomalyco/rune).
+<p align="center">
+  <img src="docs/viu.png" alt="Viu showing a poster against a blurred background, with thumbnails and zoom controls along the bottom">
+</p>
 
-```sh
-cargo run --release --locked -- ~/Pictures/photo.avif
-```
+## Supported formats
 
-Pass a file to start there, or a folder to start at its first image. With no argument, Viu opens the desktop file picker. Navigation stays in the same folder, sorts numbers naturally, and wraps at both ends.
+- JPEG (JPG, JFIF, JPE), PNG, APNG, GIF, WebP, AVIF, HEIF, HEIC, JPEG XL (JXL)
+- SVG, SVGZ, BMP, ICO, TIFF (TIF), TGA, QOI, DDS, HDR, OpenEXR (EXR)
+- PBM, PGM, PPM, PNM, PAM, farbfeld (FF)
 
-| Action | Controls |
-| --- | --- |
-| Previous image | ← or ↑ |
-| Next image | → or ↓ |
-| Go to an image | Click its thumbnail |
-| Zoom in or out | `+` or `-`, mouse wheel, or pinch |
-| Zoom to 200% or back | Double-click |
-| Move a zoomed image | Drag |
-| Switch between Auto and Fit | `F`, or click Auto or Fit |
-| Reset zoom to the selected mode | `0`, or click the percentage |
-| Permanently delete the current file | Delete key or trash icon, then Enter to confirm. Tab or ←/→ changes focus. Esc cancels. |
-| Quit | Esc or Q |
+Animated GIFs play automatically. Other animations show only the first frame.
 
-Auto is the default. It shrinks large images to fit the window and shows smaller images at actual size. Fit also enlarges small images to fill the available space. Viu remembers your choice in `$XDG_STATE_HOME/viu/zoom` (usually `~/.local/state/viu/zoom`).
+## Development prerequisites
 
-Each image appears over a blurred copy of itself. Images with transparency get a plain dark background instead. Zoom runs up to 400% of the selected mode’s starting size. Wheel zoom and double-click follow the pointer.
+- Linux
+- Rust 1.99.0 with Cargo
+- A C compiler such as GCC or Clang
+- `pkg-config`
+- libheif 1.17 or newer with development headers
 
-The controls and pointer hide after two seconds without input. Moving the pointer or pressing a shortcut brings them back. Hovering over a thumbnail shows its file name, and the wheel scrolls the thumbnails.
+For formatting and code checks, use `rustfmt` and Clippy. If you use rustup, it installs both with the project's Rust toolchain.
 
-## Image formats
+## Build from source
 
-- JPEG (jpg, jpeg, jpe, jfif), PNG, APNG, GIF, WebP, AVIF, HEIC, HEIF, JPEG XL (jxl)
-- SVG, SVGZ, BMP, ICO, TIFF (tif, tiff), TGA, QOI, DDS, HDR, EXR
-- PBM, PGM, PPM, PNM, PAM, farbfeld (ff)
-
-Extensions are case-insensitive. Animated GIFs play automatically. For GIFs wider or taller than 8,192 pixels, Viu scales the longest side to 8,192 pixels. Other animated and multi-image files show the first frame or primary image.
-
-## Build and test
-
-Use Rust 1.99 with Cargo, a C toolchain, pkg-config, and libheif 1.17 or newer with development headers. AVIF and HEIC need AV1 and HEVC decoders in libheif. The file picker uses the XDG desktop portal. A file or folder argument works without the portal.
+Cargo downloads [Rune](https://github.com/anomalyco/rune) and the other dependencies on the first build. From the project folder, check the libheif version, build Viu and run the tests.
 
 ```sh
+pkg-config --modversion libheif
 cargo build --release --locked
 cargo test --locked
 ```
+
+Run Viu without installing it. Pass a file or folder, or leave out the path to open the file picker.
+
+```sh
+./target/release/viu ~/Pictures
+```
+
+The file picker uses the XDG desktop portal. For AVIF and HEIC, libheif needs AV1 and HEVC decoders, respectively.
+
+## Local install
+
+Install `xdg-user-dirs`, `xdg-utils` and `desktop-file-utils` alongside the build tools. Run the installer as your regular user.
+
+```sh
+./install.sh
+```
+
+The script builds Viu, installs it in `~/.local/bin`, adds an app menu entry and a desktop shortcut, and **sets Viu as your default image viewer**.
+
+To install just the program and keep your current defaults, run this after building.
+
+```sh
+install -Dm755 target/release/viu ~/.local/bin/viu
+```
+
+If `~/.local/bin` is on your `PATH`, run `viu ~/Pictures` from any folder.
