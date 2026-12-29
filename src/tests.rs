@@ -258,6 +258,16 @@ fn auto_caps_zoom_at_actual_pixels_and_fit_can_enlarge() {
 }
 
 #[test]
+fn f_switches_modes_even_when_zoomed_in() {
+    let mut rt = viewer(80, 60);
+    press(&mut rt, Key::Text("+".into()));
+    press(&mut rt, Key::Text("f".into()));
+    assert_eq!(bounds(&mut rt), [40.0, 0.0, 320.0, 240.0]);
+    press(&mut rt, Key::Text("F".into()));
+    assert_eq!(bounds(&mut rt), [160.0, 90.0, 80.0, 60.0]);
+}
+
+#[test]
 fn image_fills_the_window_and_wheel_zoom_resets() {
     let mut rt = viewer(800, 400);
     let fit = bounds(&mut rt);
