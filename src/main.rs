@@ -8,7 +8,7 @@ mod ui;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::{env, fs};
+use viu_core::{Prepared, ZoomMode, zoom_path};
 
 use images::Gallery;
 use rune::{AppSpec, FileDialogOptions, FileDialogs, Key, KeyEvent, Latest, Pixels, Tx, WakeKey};
@@ -27,6 +27,15 @@ struct Loaded {
 }
 
 impl Loaded {
+    fn load(path: &Path, prepared: Option<Prepared<Self>>) -> Decoded {
+        if let Some(item) = prepared.filter(|item| item.matches(path)) {
+            return Ok(item.value);
+        }
+        images::decode(path)
+            .map(Self::new)
+            .map_err(|error| error.to_string())
+    }
+
     fn new(image: images::Image) -> Self {
         let thumb = images::thumbnail(&image.pixels);
         let backdrop = thumb.as_ref().and_then(|thumb| {
@@ -52,40 +61,6 @@ struct Shown {
     backdrop: Option<Pixels>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ZoomMode {
-    Auto,
-    Fit,
-}
-
-fn zoom_path() -> Option<PathBuf> {
-    let state = env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env::home_dir().map(|home| home.join(".local/state")))?;
-    Some(state.join("viu/zoom"))
-}
-
-impl ZoomMode {
-    fn load(path: Option<&Path>) -> Self {
-        match path
-            .and_then(|path| fs::read_to_string(path).ok())
-            .as_deref()
-            .map(str::trim)
-        {
-            Some("Fit") => Self::Fit,
-            _ => Self::Auto,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "Auto",
-            Self::Fit => "Fit",
-        }
-    }
-}
-
 enum DeleteDialog {
     Confirm,
     Failed(String),
@@ -95,6 +70,7 @@ struct Viewer {
     deletion: Option<DeleteDialog>,
     gallery: Gallery,
     loader: Latest<Decoded>,
+    direction: isize,
     svg_render: Latest<Option<Pixels>>,
     /// The image on screen. It stays until the selected one has decoded.
     shown: Option<Shown>,
@@ -122,6 +98,7 @@ impl Viewer {
             gallery,
             deletion: None,
             loader: Latest::default(),
+            direction: 1,
             svg_render: Latest::default(),
             shown: None,
             thumbs: Thumbs::default(),
@@ -141,17 +118,7 @@ impl Viewer {
 
     fn toggle_mode(&mut self) {
         self.zoom = ui::Zoom::default();
-        self.mode = match self.mode {
-            ZoomMode::Auto => ZoomMode::Fit,
-            ZoomMode::Fit => ZoomMode::Auto,
-        };
-        if let Some(path) = &self.mode_path
-            && let Some(parent) = path.parent()
-            && let Err(error) =
-                fs::create_dir_all(parent).and_then(|_| fs::write(path, self.mode.label()))
-        {
-            eprintln!("viu: {}: {error}", path.display());
-        }
+        self.mode.toggle(self.mode_path.as_deref());
     }
 
     fn title(&self) -> String {
@@ -159,15 +126,16 @@ impl Viewer {
     }
 
     fn load(&mut self) {
+        let prepared = self.thumbs.take_prepared();
         self.loader
-            .request(self.gallery.current().to_owned(), |path| {
-                let image = images::decode(&path).map_err(|error| error.to_string())?;
-                Ok(Loaded::new(image))
+            .request(self.gallery.current().to_owned(), move |path| {
+                Loaded::load(&path, prepared)
             });
     }
 
     fn receive(&mut self, decoded: Decoded, tx: &mut Tx) {
         let index = self.gallery.index();
+        self.thumbs.prepare(&self.gallery, self.direction);
         self.svg_render.cancel();
         let (image, backdrop) = match decoded {
             Ok(loaded) => {
@@ -199,6 +167,16 @@ impl Viewer {
         self.peek = None;
         self.strip_scroll = 0.0;
         if index != self.gallery.index() {
+            // The foreground decode normally supplies its own thumbnail.
+            // If we supersede it, let the filmstrip finish that cell.
+            if self.loader.is_busy() {
+                self.thumbs.request(&self.gallery, self.gallery.index());
+            }
+            self.direction = if index == self.gallery.neighbor(-1) {
+                -1
+            } else {
+                1
+            };
             self.gallery.select(index);
             tx.set_title(self.title());
             self.load();
@@ -354,15 +332,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let gallery = Gallery::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    jxl_oxide::integration::register_image_decoding_hook();
-    let viewer = Viewer::new(gallery, zoom_path());
+    viu_core::register_image_decoding_hook();
+    // Overlap decoding with window and renderer setup.
+    let mut viewer = Viewer::new(gallery, zoom_path());
+    viewer.load();
     AppSpec {
         min_size: Some((400.0, 240.0)),
         setup: Some(|viewer: &mut Viewer, waker| {
             viewer.loader.set_waker(waker.clone());
+            if viewer.loader.has_ready() {
+                waker();
+            }
             viewer.svg_render.set_waker(waker.clone());
             viewer.thumbs.start(waker);
-            viewer.load();
         }),
         poll: Some(Viewer::poll),
         ..AppSpec::without_init(viewer.title(), INITIAL_SIZE, ui::view)
