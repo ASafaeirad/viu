@@ -17,16 +17,17 @@ const HIDE_CONTROLS: WakeKey = WakeKey::new(1);
 const HIDE_AFTER: f64 = 2.0;
 
 /// A decoded image and its thumbnail.
-type Decoded = Result<(Pixels, Option<Pixels>), String>;
+type Decoded = Result<(images::Image, Option<Pixels>), String>;
 
 struct Shown {
     index: usize,
-    image: Result<Pixels, String>,
+    image: Result<images::Image, String>,
 }
 
 struct Viewer {
     gallery: Gallery,
     loader: Latest<Decoded>,
+    svg_render: Latest<Option<Pixels>>,
     /// The image on screen. It stays until the selected one has decoded.
     shown: Option<Shown>,
     thumbs: Thumbs,
@@ -50,6 +51,7 @@ impl Viewer {
         Self {
             gallery,
             loader: Latest::default(),
+            svg_render: Latest::default(),
             shown: None,
             thumbs: Thumbs::default(),
             zoom: ui::Zoom::default(),
@@ -71,17 +73,18 @@ impl Viewer {
     fn load(&mut self) {
         self.loader
             .request(self.gallery.current().to_owned(), |path| {
-                let pixels = images::decode(&path).map_err(|error| error.to_string())?;
-                let thumb = images::thumbnail(&pixels);
-                Ok((pixels, thumb))
+                let image = images::decode(&path).map_err(|error| error.to_string())?;
+                let thumb = images::thumbnail(&image.pixels);
+                Ok((image, thumb))
             });
     }
 
     fn receive(&mut self, decoded: Decoded, tx: &mut Tx) {
         let index = self.gallery.index();
-        let image = decoded.map(|(pixels, thumb)| {
+        self.svg_render.cancel();
+        let image = decoded.map(|(image, thumb)| {
             self.thumbs.insert(index, thumb);
-            pixels
+            image
         });
         if let Err(error) = &image {
             eprintln!("viu: {}: {error}", self.gallery.current().display());
@@ -120,6 +123,14 @@ impl Viewer {
         let mut changed = self.thumbs.take();
         if let Some(decoded) = self.loader.take() {
             self.receive(decoded, tx);
+            changed = true;
+        }
+        if let Some(Some(pixels)) = self.svg_render.take()
+            && let Some(Shown {
+                image: Ok(image), ..
+            }) = &mut self.shown
+        {
+            image.pixels = pixels;
             changed = true;
         }
         if self.controls.hide_at.is_some_and(|at| clock >= at) {
@@ -191,6 +202,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         min_size: Some((400.0, 240.0)),
         setup: Some(|viewer: &mut Viewer, waker| {
             viewer.loader.set_waker(waker.clone());
+            viewer.svg_render.set_waker(waker.clone());
             viewer.thumbs.start(waker);
             viewer.load();
         }),
