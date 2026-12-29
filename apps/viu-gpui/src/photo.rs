@@ -8,9 +8,25 @@ pub type Texture = Arc<RenderImage>;
 
 pub struct Photo {
     pub image: Texture,
+    pub opaque: bool,
+    pub overview: Option<Texture>,
     pub backdrop: Option<Texture>,
     pub dimensions: (f32, f32),
     pub svg: Option<Arc<Tree>>,
+}
+
+impl Photo {
+    /// Select the reduced texture only when it covers every physical pixel.
+    pub fn texture_at(&self, width: f32, height: f32) -> Texture {
+        self.overview
+            .as_ref()
+            .filter(|preview| {
+                let size = preview.size(0);
+                width <= size.width.0 as f32 && height <= size.height.0 as f32
+            })
+            .unwrap_or(&self.image)
+            .clone()
+    }
 }
 
 fn texture(mut frames: Vec<Frame>) -> Texture {
@@ -72,31 +88,74 @@ pub fn load(path: &Path) -> Result<(Photo, Option<Texture>), Box<dyn Error>> {
         Decoded::Raster(data) => (vec![Frame::new(data)], None),
         Decoded::Svg { preview, tree } => (vec![Frame::new(preview)], Some(tree)),
     };
+    Ok(prepare(frames, svg))
+}
+
+pub fn prefetch(path: &Path, max_bytes: u64) -> Option<(Photo, Option<Texture>)> {
+    let data = viu_core::prefetch(path, max_bytes)?;
+    Some(prepare(vec![Frame::new(data)], None))
+}
+
+fn prepare(frames: Vec<Frame>, svg: Option<Arc<Tree>>) -> (Photo, Option<Texture>) {
     let data = frames[0].buffer();
     let dimensions = match &svg {
         Some(tree) => (tree.size().width(), tree.size().height()),
         None => (data.width() as f32, data.height() as f32),
     };
+    let opaque = frames.len() == 1 && svg.is_none() && data.pixels().all(|pixel| pixel[3] == 255);
+    // A reduced level for zoomed-out views limits upload bandwidth and
+    // averages high-frequency detail before the GPU's bilinear sampling.
+    let longest = data.width().max(data.height());
+    let overview = (opaque && longest > 1024).then(|| {
+        let factor = longest.div_ceil(2048).max(2);
+        still(image::imageops::thumbnail(
+            data,
+            data.width().div_ceil(factor),
+            data.height().div_ceil(factor),
+        ))
+    });
     let thumb = small(data);
     let backdrop = thumb
         .as_ref()
         .and_then(|t| blurred_backdrop(t.width(), t.height(), t, (1220., 920.)))
         .map(still);
-    Ok((
+    (
         Photo {
             image: texture(frames),
+            opaque,
+            overview,
             backdrop,
             dimensions,
             svg,
         },
         thumb.map(still),
-    ))
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{Delay, Rgba, codecs::gif::GifEncoder};
+
+    #[test]
+    fn reduced_texture_never_upscales_or_replaces_the_original() {
+        let data = RgbaImage::from_pixel(1200, 100, Rgba([10, 20, 30, 255]));
+        let (photo, _) = prepare(vec![Frame::new(data)], None);
+        let small = photo.overview.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&photo.texture_at(600., 50.), small));
+        assert!(Arc::ptr_eq(&photo.texture_at(601., 50.), &photo.image));
+        assert!(Arc::ptr_eq(&photo.texture_at(600., 51.), &photo.image));
+        assert_eq!(photo.dimensions, (1200., 100.));
+    }
+
+    #[test]
+    fn transparent_pixels_keep_the_original_texture() {
+        let mut data = RgbaImage::from_pixel(1200, 100, Rgba([10, 20, 30, 255]));
+        data.put_pixel(1, 1, Rgba([10, 20, 30, 0]));
+        let (photo, _) = prepare(vec![Frame::new(data)], None);
+        assert!(!photo.opaque);
+        assert!(photo.overview.is_none());
+    }
 
     #[test]
     fn converts_to_bgra_without_mutating_alpha() {
@@ -121,6 +180,9 @@ mod tests {
             .unwrap();
         let (photo, preview) = load(&path).unwrap();
         assert_eq!(photo.image.frame_count(), 2);
+        assert!(!photo.opaque);
+        assert!(photo.overview.is_none());
+        assert!(prefetch(&path, 1024 * 1024).is_none());
         assert_eq!(photo.image.delay(1), Delay::from_numer_denom_ms(120, 1));
         assert_eq!(&photo.image.as_bytes(1).unwrap()[..4], &[255, 0, 0, 255]);
         assert_eq!(preview.unwrap().frame_count(), 1);

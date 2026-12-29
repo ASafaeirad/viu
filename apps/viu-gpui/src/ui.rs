@@ -49,7 +49,11 @@ impl Viewer {
         let frame = Frame::new((width, height), photo.dimensions, self.mode, scale);
         let (w, h) = frame.size(&self.zoom);
         let (x, y) = frame.pan(&self.zoom);
-        if let Some(bg) = &photo.backdrop {
+        // The clamped pan keeps an opaque zoomed photo over the whole
+        // viewport once both dimensions cover it.
+        if let Some(bg) = &photo.backdrop
+            && (!photo.opaque || w < width || h < height)
+        {
             stage = stage
                 .child(
                     img(bg.clone())
@@ -59,7 +63,8 @@ impl Viewer {
                 )
                 .child(div().absolute().inset_0().bg(rgba(0x00000066)));
         }
-        let image = img(photo.image.clone())
+        let image = img(photo.texture_at(w * scale, h * scale))
+            .object_fit(ObjectFit::Fill)
             .id("photo")
             .absolute()
             .w(px(w))
@@ -142,11 +147,9 @@ impl Viewer {
         for index in start..start + count {
             let id = self.gallery.id(index);
             if self.thumbnail.is_none() && !self.thumbs.contains_key(&id) && index != current {
-                let path = self.gallery.path(index).to_owned();
+                let pending = self.loader.thumbnail(self.gallery.path(index).to_owned());
                 self.thumbnail = Some(cx.spawn(async move |this, cx| {
-                    let thumb = cx
-                        .background_spawn(async move { photo::thumb(&path) })
-                        .await;
+                    let thumb = pending.await.unwrap_or_default();
                     this.update(cx, |s, cx| {
                         s.thumbs.entry(id).or_insert(thumb);
                         s.thumbnail = None;

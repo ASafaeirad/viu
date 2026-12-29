@@ -1,14 +1,21 @@
 #![forbid(unsafe_code)]
 
+mod loader;
 mod photo;
 mod ui;
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
+use futures_channel::oneshot;
 use gpui::{
     App, Bounds, Context, FocusHandle, PathPromptOptions, QuitMode, Task, Window, WindowBounds,
     WindowOptions, prelude::*, px, size,
 };
+use loader::{Loaded, Loader};
 use photo::{Photo, Texture};
 use viu_core::{Gallery, Zoom, ZoomMode, zoom_path};
 
@@ -22,6 +29,7 @@ struct Viewer {
     focus: FocusHandle,
     gallery: Gallery,
     shown: Option<Result<Photo, String>>,
+    loader: Loader,
     loading: Option<Task<()>>,
     svg: Option<((u32, u32), Task<()>)>,
     thumbs: HashMap<usize, Option<Texture>>,
@@ -33,10 +41,17 @@ struct Viewer {
     controls: bool,
     hovering: bool,
     hide: Option<Task<()>>,
+    hide_at: Instant,
 }
 
 impl Viewer {
-    fn new(gallery: Gallery, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        gallery: Gallery,
+        loader: Loader,
+        first: oneshot::Receiver<Loaded>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut viewer = Self {
@@ -44,6 +59,7 @@ impl Viewer {
             focus,
             gallery,
             shown: None,
+            loader,
             loading: None,
             svg: None,
             thumbs: HashMap::new(),
@@ -55,8 +71,9 @@ impl Viewer {
             controls: true,
             hovering: false,
             hide: None,
+            hide_at: Instant::now(),
         };
-        viewer.load(window, cx);
+        viewer.show(first, window, cx);
         viewer
     }
 
@@ -65,59 +82,112 @@ impl Viewer {
             self.controls = true;
             cx.notify();
         }
+        // A drag can deliver hundreds of events per second. Keep one timer
+        // and extend its deadline instead of spawning a task for every event.
+        self.hide_at = Instant::now() + Duration::from_secs(2);
+        if self.hide.is_some() {
+            return;
+        }
+        let mut deadline = self.hide_at;
         self.hide = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-            this.update(cx, |viewer, cx| {
-                if !viewer.hovering {
-                    viewer.controls = false;
-                    cx.notify();
-                }
-            })
-            .ok();
+            loop {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+                let next = this.update(cx, |viewer, cx| {
+                    if viewer.hide_at > Instant::now() {
+                        return Some(viewer.hide_at);
+                    }
+                    viewer.hide = None;
+                    if !viewer.hovering {
+                        viewer.controls = false;
+                        cx.notify();
+                    }
+                    None
+                });
+                let Ok(Some(next)) = next else { break };
+                deadline = next;
+            }
         }));
     }
 
-    fn clear(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn clear(&mut self, window: &mut Window) {
         self.svg = None;
         if let Some(Ok(photo)) = self.shown.take() {
-            cx.drop_image(photo.image, window.as_deref_mut());
+            let _ = window.drop_image(photo.image);
+            if let Some(overview) = photo.overview {
+                let _ = window.drop_image(overview);
+            }
             if let Some(bg) = photo.backdrop {
-                cx.drop_image(bg, window);
+                let _ = window.drop_image(bg);
             }
         }
     }
 
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(
+        &mut self,
+        mut pending: oneshot::Receiver<Loaded>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.peek = None;
         self.strip_start = None;
         window.set_window_title(&format!("{} — Viu (GPUI)", self.gallery.filename()));
-        let path = self.gallery.current().to_owned();
-        let id = self.gallery.id(self.gallery.index());
-        // Replacing the task cancels delivery from any previous selection.
-        self.loading = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { photo::load(&path).map_err(|e| e.to_string()) })
-                .await;
-            this.update(cx, |viewer, cx| {
-                viewer.clear(None, cx);
-                viewer.zoom = Zoom::default();
-                viewer.shown = Some(result.map(|(photo, thumb)| {
-                    viewer.thumbs.entry(id).or_insert(thumb);
-                    photo
-                }));
-                viewer.loading = None;
-                viewer.wake(cx);
-                cx.notify();
-            })
-            .ok();
+        // A fast decode may have finished while GPUI opened the window.
+        if let Ok(Some(result)) = pending.try_recv() {
+            self.receive(result, window, cx);
+            return;
+        }
+        // Dropping the previous task cancels delivery for stale selections.
+        self.loading = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = pending
+                .await
+                .unwrap_or_else(|_| Err("Image worker stopped".into()));
+            this.update_in(cx, |viewer, window, cx| viewer.receive(result, window, cx))
+                .ok();
         }));
         cx.notify();
     }
 
+    fn receive(&mut self, result: Loaded, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear(window);
+        self.zoom = Zoom::default();
+        self.shown = Some(result.map(|(photo, thumb)| {
+            let id = self.gallery.id(self.gallery.index());
+            if let Some(new) = thumb {
+                self.update_thumb(id, new, window);
+            }
+            photo
+        }));
+        self.loading = None;
+        self.wake(cx);
+        cx.notify();
+    }
+
+    fn update_thumb(&mut self, id: usize, new: Texture, window: &mut Window) {
+        let entry = self.thumbs.entry(id).or_default();
+        // Keep the existing atlas tile unless the file changed on disk.
+        if entry
+            .as_ref()
+            .is_some_and(|old| old.size(0) == new.size(0) && old.as_bytes(0) == new.as_bytes(0))
+        {
+            return;
+        }
+        if let Some(old) = entry.replace(new) {
+            let _ = window.drop_image(old);
+        }
+    }
+
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index != self.gallery.index() {
+            let direction = if index == self.gallery.neighbor(-1) {
+                -1
+            } else {
+                1
+            };
             self.gallery.select(index);
-            self.load(window, cx);
+            let pending = self.loader.load(&self.gallery, direction);
+            self.show(pending, window, cx);
         }
         self.wake(cx);
     }
@@ -128,11 +198,12 @@ impl Viewer {
             match self.gallery.delete_current() {
                 Ok(false) => cx.quit(),
                 Ok(true) => {
-                    self.clear(Some(window), cx);
+                    self.clear(window);
                     if let Some(Some(texture)) = self.thumbs.remove(&id) {
                         cx.drop_image(texture, Some(window));
                     }
-                    self.load(window, cx);
+                    let pending = self.loader.load(&self.gallery, 1);
+                    self.show(pending, window, cx);
                 }
                 Err(error) => self.dialog = Some(Dialog::Failed(error.to_string())),
             }
@@ -196,6 +267,8 @@ fn open(path: PathBuf, cx: &mut App) {
             return;
         }
     };
+    let loader = Loader::new();
+    let first = loader.load(&gallery, 1);
     let bounds = Bounds::centered(None, size(px(1040.), px(740.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -204,7 +277,7 @@ fn open(path: PathBuf, cx: &mut App) {
         ..Default::default()
     };
     if let Err(e) = cx.open_window(options, |window, cx| {
-        cx.new(|cx| Viewer::new(gallery, window, cx))
+        cx.new(|cx| Viewer::new(gallery, loader, first, window, cx))
     }) {
         eprintln!("viu-gpui: {e:#}");
         cx.quit();

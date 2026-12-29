@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+futures-channel = "0.3"
 viu-core = { path = "../../crates/viu-core" }
 gpui = { package = "gpui-ce", version = "0.3", default-features = false }
 gpui_platform = { package = "gpui_ce_platform", version = "0.3", features = ["wayland", "x11"] }

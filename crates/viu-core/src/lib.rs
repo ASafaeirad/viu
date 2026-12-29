@@ -68,10 +68,36 @@ pub fn decode(path: &Path) -> Result<Decoded, Box<dyn std::error::Error>> {
         return decode_heif(reader.into_inner()).map(Decoded::Raster);
     }
 
+    decode_raster(reader, Limits::default()).map(Decoded::Raster)
+}
+
+/// Decode common stills within a smaller budget for speculative reads.
+/// The normal selection path remains available if this skips an image.
+pub fn prefetch(path: &Path, max_bytes: u64) -> Option<RgbaImage> {
+    let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)
+    ) {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(max_bytes);
+    decode_raster(reader, limits).ok()
+}
+
+fn decode_raster(
+    mut reader: ImageReader<std::io::BufReader<fs::File>>,
+    limits: Limits,
+) -> Result<RgbaImage, Box<dyn std::error::Error>> {
+    let format = reader.format();
+    reader.limits(limits.clone());
     let mut decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
-    Limits::default().reserve_buffer(width, height, ColorType::Rgba8)?;
-    Limits::default().reserve(decoder.total_bytes())?;
+    limits
+        .clone()
+        .reserve_buffer(width, height, ColorType::Rgba8)?;
+    limits.clone().reserve(decoder.total_bytes())?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
@@ -79,8 +105,7 @@ pub fn decode(path: &Path) -> Result<Decoded, Box<dyn std::error::Error>> {
         image.set_transfer_function(CicpTransferCharacteristics::Linear);
         image.apply_color_space(Cicp::SRGB, Default::default())?;
     }
-    let rgba = image.into_rgba8();
-    Ok(Decoded::Raster(rgba))
+    Ok(image.into_rgba8())
 }
 
 fn decode_heif(
