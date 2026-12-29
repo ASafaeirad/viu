@@ -468,15 +468,13 @@ fn cross_fade(layer: El) -> El {
     )
 }
 
-fn backdrop(shown: &Shown, thumb: &Pixels) -> El {
-    // Reach past the window so the blur has no dark edges.
-    let reach = Some(-90.0);
+fn backdrop(shown: &Shown, pixels: &Pixels) -> El {
+    let reach = Some(-crate::BACKDROP_INSET);
     cross_fade(
         el().key(format!("backdrop-{}", shown.index))
             .a11y_hidden()
             .pin(reach, reach, reach, reach)
-            .pixels_fit(thumb, SurfaceFit::Fill)
-            .blur(46.0)
+            .pixels_fit(pixels, SurfaceFit::Fill)
             .child(el().w_full().h_full().fill(Color::BLACK.alpha(0.4))),
     )
 }
@@ -574,12 +572,8 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
     match &viewer.shown {
         Some(shown) => match &shown.image {
             Ok(image) => {
-                // A blurred copy would show through transparent images, so they get a plain
-                // background. The thumbnail averages every pixel, so its alpha tells.
-                let thumb = viewer.thumbs.get(viewer.gallery.id(shown.index));
-                let solid = thumb.filter(|thumb| images::opaque(thumb));
-                if let Some(thumb) = solid {
-                    root = root.child(backdrop(shown, thumb));
+                if let Some(pixels) = &shown.backdrop {
+                    root = root.child(backdrop(shown, pixels));
                 }
                 let frame = Frame::new(window, image.dimensions(), viewer.mode, cx.env().scale);
                 let (w, h) = frame.size(&viewer.zoom);
@@ -599,7 +593,7 @@ pub fn view(viewer: &Viewer, cx: &mut Cx<Viewer>) -> El {
                     shown,
                     &image.pixels,
                     frame,
-                    solid.is_some(),
+                    shown.backdrop.is_some(),
                 ));
             }
             Err(_) => stage = stage.child(message("Couldn’t open this image")),

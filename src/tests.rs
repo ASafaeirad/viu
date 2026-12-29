@@ -143,15 +143,14 @@ fn sized_runtime(
     pixels: impl Into<images::Image>,
     size: (f32, f32),
 ) -> Runtime<Viewer> {
-    let image = pixels.into();
+    let loaded = Loaded::new(pixels.into());
     let mut viewer = Viewer::new(gallery, None);
-    viewer.thumbs.insert(
-        viewer.gallery.id(viewer.gallery.index()),
-        images::thumbnail(&image.pixels),
-    );
+    let index = viewer.gallery.index();
+    viewer.thumbs.insert(viewer.gallery.id(index), loaded.thumb);
     viewer.shown = Some(Shown {
-        index: viewer.gallery.index(),
-        image: Ok(image),
+        index,
+        image: Ok(loaded.image),
+        backdrop: loaded.backdrop,
     });
     let mut rt = Runtime::new(viewer, ui::view, size, Env::new(true, 1.0));
     rt.hooks.on_key_capture = Some(Viewer::on_key);
@@ -162,8 +161,7 @@ fn sized_runtime(
 
 /// Lands a finished decode, as the loader does.
 fn show(rt: &mut Runtime<Viewer>, pixels: Pixels) {
-    let thumb = images::thumbnail(&pixels);
-    rt.update(|viewer, tx| viewer.receive(Ok((pixels.into(), thumb)), tx));
+    rt.update(|viewer, tx| viewer.receive(Ok(Loaded::new(pixels.into())), tx));
     rt.frame(0.0);
 }
 
@@ -397,6 +395,21 @@ fn resizing_keeps_the_image_and_filmstrip_in_place() {
     rt.frame(0.0);
     let settled = ["image", "controls", "thumb-3"].map(|key| rt.presented(key).unwrap().0);
     assert_eq!(resized, settled);
+}
+
+#[test]
+fn backdrop_is_blurred_before_display_and_filmstrip_stays_sharp() {
+    let mut rgba = [0, 0, 0, 255].repeat(88 * 88);
+    rgba[44 * 88 * 4..].fill(255);
+    let loaded = Loaded::new(Pixels::from_rgba(88, 88, rgba).into());
+    let edge = |pixels: &Pixels| {
+        pixels
+            .with_rgba(|_, _, bytes| [43, 44].map(|row| bytes[(row * 88 + 44) * 4]))
+            .unwrap()
+    };
+    assert_eq!(edge(loaded.thumb.as_ref().unwrap()), [0, 255]);
+    let [dark, light] = edge(loaded.backdrop.as_ref().unwrap());
+    assert!(0 < dark && dark < light && light < 255);
 }
 
 #[test]
