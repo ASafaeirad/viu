@@ -533,6 +533,34 @@ fn delete_is_blocked_while_the_previous_image_is_still_on_screen() {
 }
 
 #[test]
+fn delete_dialog_flies_in_and_out_from_below() {
+    let mut rt = viewer(80, 60);
+    let dialog_y = |rt: &Runtime<Viewer>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("delete-dialog"))
+            .map(|e| e.rect[1])
+    };
+    for width in [1040.0, 400.0] {
+        rt.set_viewport((width, 500.0), 1.0);
+        rt.frame(0.0);
+        press(&mut rt, Key::Delete);
+        rt.frame(0.08);
+        let entering = dialog_y(&rt).unwrap();
+        rt.settle_all();
+        rt.frame(0.0);
+        let settled = dialog_y(&rt).unwrap();
+        assert!(entering > settled);
+        press(&mut rt, Key::Escape);
+        rt.frame(0.08);
+        assert!(dialog_y(&rt).unwrap() > settled);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(dialog_y(&rt), None);
+    }
+}
+
+#[test]
 fn delete_dialog_keyboard_focus() {
     let focused = |rt: &Runtime<Viewer>| {
         rt.elements()
